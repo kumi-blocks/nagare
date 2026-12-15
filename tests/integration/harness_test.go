@@ -1,0 +1,473 @@
+//go:build integration
+
+package integration
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/kumi-labs/kumi-core/go/clock"
+	"github.com/kumi-labs/kumi-core/go/ids"
+	"github.com/kumi-labs/kumi-events/go/cloudevent"
+	"github.com/kumi-labs/kumi-store/go/outbox"
+	"github.com/kumi-labs/kumi-store/go/postgres"
+	"github.com/kumi-labs/kumi-tenancy/go/tenancy"
+	"github.com/kumi-labs/kumi-testkit/go/authtest"
+	"github.com/twmb/franz-go/pkg/kgo"
+
+	webhooksrest "github.com/kumi-labs/platform-nagare/api/gen/go/webhooks/v1/rest"
+	"github.com/kumi-labs/platform-nagare/internal/platform/bootstrap"
+	"github.com/kumi-labs/platform-nagare/internal/platform/httpkit"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/egress"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/vault"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
+)
+
+const (
+	maxInFlight      = 4
+	circuitThreshold = 5
+	dispatchTick     = 50 * time.Millisecond
+	lease            = 3 * time.Second
+	sendTimeout      = 2 * time.Second
+	kuraSource       = "kumi/core-kura"
+)
+
+var allScopes = []string{"webhooks:subscriptions:read", "webhooks:subscriptions:write", "webhooks:deliveries:read", "webhooks:deliveries:write"}
+
+type nagare struct {
+	t      *testing.T
+	cfg    bootstrap.Config
+	db     *postgres.DB
+	cipher domain.SecretCipher
+	router http.Handler
+}
+
+func startNagare(t *testing.T) *nagare {
+	t.Helper()
+	transit, err := vault.NewTransitCipher(vault.Config{Address: vaultAddress, Token: vaultToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return startNagareWith(t, tenants.Resolver, vault.NewCachedCipher(transit, time.Minute, time.Now))
+}
+
+// startNagareWith runs the API and the ingest consumer against the given tenant source and secret cipher.
+func startNagareWith(t *testing.T, resolver tenancy.Resolver, cipher domain.SecretCipher) *nagare {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	pool, err := pgxpool.New(ctx, appURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	t.Cleanup(cancel)
+	logger := slog.New(slog.DiscardHandler)
+	cfg := bootstrap.Config{
+		KafkaBrokers:     broker.Seeds,
+		KafkaGroupSuffix: "-" + ids.NewV7().String(),
+		RetrySchedule:    []time.Duration{200 * time.Millisecond, 400 * time.Millisecond},
+		CircuitThreshold: circuitThreshold,
+		CircuitBaseDelay: 300 * time.Millisecond,
+		CircuitMaxDelay:  time.Second,
+		DeliveryMaxAge:   time.Hour,
+		Lease:            lease,
+		MaxInFlight:      maxInFlight,
+		DispatchInterval: dispatchTick,
+		SendTimeout:      sendTimeout,
+		MaxSubscriptions: 20,
+		Retention:        30 * 24 * time.Hour,
+		CleanupInterval:  200 * time.Millisecond,
+	}
+	n := &nagare{t: t, cfg: cfg, db: postgres.NewDB(pool, postgres.WithSchemaSuffixes("nagare")), cipher: cipher}
+	routes, err := bootstrap.NewWebhookRoutes(n.db, n.cipher, newPolicy(t), cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authenticate, err := httpkit.NewAuthentication(authtest.NewVerifier(), resolver, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.router = httpkit.NewRouter(logger, authenticate, routes)
+	ingest, err := bootstrap.NewIngestConsumer(n.db, cfg, resolver, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = ingest.Run(ctx)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	return n
+}
+
+func newPolicy(t *testing.T) *egress.Policy {
+	t.Helper()
+	policy, err := egress.NewPolicy(nil, []string{"127.0.0.1/32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return policy
+}
+
+// startDispatch runs the dispatch of one tenant, as the delivery worker does, until the returned stop is called.
+func (n *nagare) startDispatch(tenant tenancy.Tenant, ep *endpoint) (stop func()) {
+	n.t.Helper()
+	sender := egress.NewSender(newPolicy(n.t), egress.SenderConfig{Timeout: sendTimeout, TLSConfig: ep.clientTLS()}, clock.System())
+	loop, err := bootstrap.NewDispatchLoop(n.db, n.cipher, sender, make(chan struct{}, 32), n.cfg, "kumi-nagare/test", slog.New(slog.DiscardHandler))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return n.runLoop(tenant, loop)
+}
+
+// startCleanup runs the cleanup of one tenant, which turns the pending deliveries past their window into dead ones.
+func (n *nagare) startCleanup(tenant tenancy.Tenant) {
+	n.t.Helper()
+	loop, err := bootstrap.NewCleanupLoop(n.db, n.cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	n.runLoop(tenant, loop)
+}
+
+func (n *nagare) runLoop(tenant tenancy.Tenant, loop bootstrap.TenantLoop) (stop func()) {
+	ctx, cancel := context.WithCancel(tenancy.WithTenant(context.Background(), tenant))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(loop.Interval)
+		defer ticker.Stop()
+		for {
+			_ = loop.Run(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	var once sync.Once
+	stop = func() { once.Do(func() { cancel(); <-done }) }
+	n.t.Cleanup(stop)
+	return stop
+}
+
+type apiResponse struct {
+	status int
+	body   []byte
+}
+
+func (n *nagare) call(tenant tenancy.Tenant, method, path string, body any) apiResponse {
+	n.t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			n.t.Fatal(err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	authtest.SetToken(req, tenant.ID, allScopes...)
+	rec := httptest.NewRecorder()
+	n.router.ServeHTTP(rec, req)
+	return apiResponse{status: rec.Code, body: rec.Body.Bytes()}
+}
+
+func (n *nagare) callJSON(tenant tenancy.Tenant, method, path string, body any, wantStatus int, dst any) {
+	n.t.Helper()
+	resp := n.call(tenant, method, path, body)
+	if resp.status != wantStatus {
+		n.t.Fatalf("%s %s: status %d, want %d: %s", method, path, resp.status, wantStatus, resp.body)
+	}
+	if dst != nil {
+		if err := json.Unmarshal(resp.body, dst); err != nil {
+			n.t.Fatal(err)
+		}
+	}
+}
+
+func (n *nagare) subscribe(tenant tenancy.Tenant, ep *endpoint, eventTypes ...string) webhooksrest.SubscriptionWithSecret {
+	n.t.Helper()
+	var created webhooksrest.SubscriptionWithSecret
+	n.callJSON(tenant, http.MethodPost, "/v1/subscriptions", map[string]any{"url": ep.server.URL + "/hooks", "event_types": eventTypes}, http.StatusCreated, &created)
+	secret, err := domain.ParseSecret(created.Secret)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	ep.addSecret(secret)
+	return created
+}
+
+func (n *nagare) listDeliveries(tenant tenancy.Tenant, subscriptionID webhooksrest.Id, status string) []webhooksrest.Delivery {
+	n.t.Helper()
+	path := "/v1/subscriptions/" + subscriptionID.String() + "/deliveries?limit=100"
+	if status != "" {
+		path += "&status=" + status
+	}
+	var list webhooksrest.DeliveryList
+	n.callJSON(tenant, http.MethodGet, path, nil, http.StatusOK, &list)
+	return list.Data
+}
+
+type endpointMode int32
+
+const (
+	modeUp endpointMode = iota
+	modeDown
+	modeDrop
+	modeHang
+)
+
+// endpoint is a client's webhook receiver: it verifies each request as the Standard Webhooks libraries do and
+// counts what it got per webhook-id.
+type endpoint struct {
+	t        *testing.T
+	server   *httptest.Server
+	mode     atomic.Int32
+	inFlight atomic.Int32
+	maxSeen  atomic.Int32
+	hanging  chan struct{}
+
+	mu        sync.Mutex
+	secrets   [][]byte
+	requests  map[string]int
+	accepted  map[string]int
+	badSigned []string
+}
+
+func newEndpoint(t *testing.T) *endpoint {
+	t.Helper()
+	ep := &endpoint{t: t, requests: map[string]int{}, accepted: map[string]int{}, hanging: make(chan struct{})}
+	ep.server = httptest.NewTLSServer(http.HandlerFunc(ep.serve))
+	t.Cleanup(ep.server.Close)
+	return ep
+}
+
+func (e *endpoint) clientTLS() *tls.Config {
+	return &tls.Config{RootCAs: e.server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs, MinVersion: tls.VersionTLS12}
+}
+
+func (e *endpoint) setMode(mode endpointMode) { e.mode.Store(int32(mode)) }
+
+func (e *endpoint) addSecret(secret []byte) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.secrets = append(e.secrets, secret)
+}
+
+func (e *endpoint) serve(w http.ResponseWriter, r *http.Request) {
+	current := e.inFlight.Add(1)
+	defer e.inFlight.Add(-1)
+	for {
+		seen := e.maxSeen.Load()
+		if current <= seen || e.maxSeen.CompareAndSwap(seen, current) {
+			break
+		}
+	}
+	body, _ := io.ReadAll(r.Body)
+	id := r.Header.Get("webhook-id")
+	e.mu.Lock()
+	e.requests[id]++
+	if !e.verify(r.Header, body) {
+		e.badSigned = append(e.badSigned, id)
+	}
+	e.mu.Unlock()
+	switch endpointMode(e.mode.Load()) {
+	case modeDown:
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	case modeDrop:
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+		return
+	case modeHang:
+		select {
+		case <-e.hanging:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	e.mu.Lock()
+	e.accepted[id]++
+	e.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// verify checks a request the way a client would: the timestamp is recent, one of the v1 signatures is the
+// HMAC-SHA256 of id.timestamp.body with a known secret, and the body is the event the id names.
+func (e *endpoint) verify(header http.Header, body []byte) bool {
+	id, ts := header.Get("webhook-id"), header.Get("webhook-timestamp")
+	seconds, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil || time.Since(time.Unix(seconds, 0)).Abs() > 5*time.Minute {
+		return false
+	}
+	var event struct {
+		ID          string `json:"id"`
+		SpecVersion string `json:"specversion"`
+	}
+	if json.Unmarshal(body, &event) != nil || event.ID != id || event.SpecVersion != "1.0" || header.Get("Content-Type") != "application/cloudevents+json" {
+		return false
+	}
+	for _, signature := range strings.Fields(header.Get("webhook-signature")) {
+		version, value, ok := strings.Cut(signature, ",")
+		if !ok || version != "v1" {
+			continue
+		}
+		got, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			continue
+		}
+		for _, secret := range e.secrets {
+			mac := hmac.New(sha256.New, secret)
+			mac.Write([]byte(id + "." + ts + "." + string(body)))
+			if hmac.Equal(got, mac.Sum(nil)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (e *endpoint) countAccepted(id string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.accepted[id]
+}
+
+func (e *endpoint) countRequests() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	total := 0
+	for _, n := range e.requests {
+		total += n
+	}
+	return total
+}
+
+func (e *endpoint) countRequestsFor(id string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.requests[id]
+}
+
+func (e *endpoint) listAccepted() map[string]int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make(map[string]int, len(e.accepted))
+	for id, n := range e.accepted {
+		out[id] = n
+	}
+	return out
+}
+
+func (e *endpoint) listBadSigned() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.badSigned...)
+}
+
+type kuraEvent struct {
+	id        ids.UUID
+	eventType string
+	payload   []byte
+}
+
+func newTransactionEvent() kuraEvent {
+	id := ids.NewV7()
+	return kuraEvent{id: id, eventType: "kura.transaction.created.v1", payload: []byte(`{"id":"` + id.String() + `","status":"posted"}`)}
+}
+
+func newHoldEvent(eventType, reason string) kuraEvent {
+	id := ids.NewV7()
+	return kuraEvent{id: id, eventType: eventType, payload: []byte(`{"id":"` + id.String() + `","cancel_reason":"` + reason + `"}`)}
+}
+
+func publish(t *testing.T, tenant tenancy.Tenant, events ...kuraEvent) {
+	t.Helper()
+	client, err := kgo.NewClient(kgo.SeedBrokers(broker.Seeds...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	records := make([]*kgo.Record, 0, len(events))
+	for _, e := range events {
+		aggregate, topic := "transaction", "kura.transaction.v1"
+		if strings.HasPrefix(e.eventType, "kura.hold.") {
+			aggregate, topic = "hold", "kura.hold.v1"
+		}
+		record, err := cloudevent.BuildRecord(kuraSource, outbox.Message{
+			ID: e.id, TenantID: tenant.ID, AggregateType: aggregate, AggregateID: e.id.String(), AggregateVersion: 1,
+			EventType: e.eventType, Topic: topic, Payload: e.payload, CreatedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, record)
+	}
+	if err := client.ProduceSync(context.Background(), records...).FirstErr(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitFor(t *testing.T, what string, timeout time.Duration, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (e *endpoint) replaceSecrets(secrets ...[]byte) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.secrets = secrets
+}
+
+func queryAdmin(t *testing.T, dst any, sql string, args ...any) {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := pool.QueryRow(context.Background(), sql, args...).Scan(dst); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func execAdmin(t *testing.T, sql string, args ...any) {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}

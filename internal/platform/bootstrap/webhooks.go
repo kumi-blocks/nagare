@@ -1,0 +1,147 @@
+package bootstrap
+
+import (
+	"context"
+	"crypto/rand"
+	"log/slog"
+	mathrand "math/rand/v2"
+
+	"github.com/kumi-labs/kumi-core/go/clock"
+	"github.com/kumi-labs/kumi-core/go/ids"
+	"github.com/kumi-labs/kumi-events/go/consumer"
+	pgstore "github.com/kumi-labs/kumi-store/go/postgres"
+	"github.com/kumi-labs/kumi-tenancy/go/tenancy"
+
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/egress"
+	webhookspg "github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/postgres"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/command"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/eventsapi"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/httpapi"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/query"
+)
+
+const (
+	schemaSuffix       = "nagare"
+	maxDispatchPerTick = 10
+)
+
+func buildRetryPolicy(cfg Config) domain.RetryPolicy {
+	policy := domain.DefaultRetryPolicy()
+	if len(cfg.RetrySchedule) > 0 {
+		policy.Schedule = cfg.RetrySchedule
+	}
+	policy.Jitter = cfg.RetryJitter
+	policy.MaxAge = cfg.DeliveryMaxAge
+	policy.CircuitThreshold = cfg.CircuitThreshold
+	policy.CircuitBaseDelay = cfg.CircuitBaseDelay
+	policy.CircuitMaxDelay = cfg.CircuitMaxDelay
+	return policy
+}
+
+func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.URLGuard, cfg Config, logger *slog.Logger) (*httpapi.WebhookRoutes, error) {
+	catalog, err := domain.LoadCatalog()
+	if err != nil {
+		return nil, err
+	}
+	store := webhookspg.NewStore(db)
+	clk := clock.System()
+	return httpapi.NewWebhookRoutes(httpapi.UseCases{
+		ListEventTypes: query.NewListEventTypes(catalog),
+		CreateSubscription: command.NewCreateSubscription(command.CreateSubscriptionDeps{
+			UnitOfWork:       store,
+			Subscriptions:    store,
+			Cipher:           cipher,
+			Guard:            guard,
+			Catalog:          catalog,
+			IDs:              ids.NewGenerator(clk),
+			Clock:            clk,
+			Random:           rand.Reader,
+			MaxSubscriptions: cfg.MaxSubscriptions,
+		}),
+		UpdateSubscription:   command.NewUpdateSubscription(store, store, guard, catalog, clk),
+		DeleteSubscription:   command.NewDeleteSubscription(store),
+		RotateSecret:         command.NewRotateSecret(store, store, cipher, clk, rand.Reader),
+		GetSubscription:      query.NewGetSubscription(store),
+		ListSubscriptions:    query.NewListSubscriptions(store),
+		ListDeliveries:       query.NewListDeliveries(store),
+		GetDelivery:          query.NewGetDelivery(store),
+		RetryDelivery:        command.NewRetryDelivery(store, clk, cfg.DeliveryMaxAge),
+		ReplayDeadDeliveries: command.NewReplayDeadDeliveries(store, clk, cfg.DeliveryMaxAge),
+	}, logger), nil
+}
+
+func NewIngestConsumer(db *pgstore.DB, cfg Config, resolver tenancy.Resolver, logger *slog.Logger) (*consumer.Consumer, error) {
+	catalog, err := domain.LoadCatalog()
+	if err != nil {
+		return nil, err
+	}
+	store := webhookspg.NewStore(db)
+	clk := clock.System()
+	ingest := command.NewIngestEvent(command.IngestEventDeps{
+		UnitOfWork:    store,
+		Subscriptions: store,
+		Deliveries:    store,
+		Catalog:       catalog,
+		IDs:           ids.NewGenerator(clk),
+		Clock:         clk,
+		MaxAge:        cfg.DeliveryMaxAge,
+	})
+	ingester := eventsapi.NewIngester(ingest, logger)
+	consumerCfg := consumer.Config{
+		Name:    eventsapi.ConsumerName + cfg.KafkaGroupSuffix,
+		Brokers: cfg.KafkaBrokers,
+		Topics:  catalog.ListTopics(),
+		Tenants: eventResolver{Resolver: resolver},
+		Logger:  logger,
+	}
+	return consumer.New(consumerCfg, passThroughDeduper{}, ingester.HandleEvent)
+}
+
+func NewDispatchLoop(db *pgstore.DB, cipher domain.SecretCipher, sender domain.EndpointSender, slots chan struct{}, cfg Config, userAgent string, logger *slog.Logger) (TenantLoop, error) {
+	dispatch, err := command.NewDispatchDeliveries(command.DispatchDeps{
+		Deliveries: webhookspg.NewStore(db),
+		Cipher:     cipher,
+		Sender:     sender,
+		Clock:      clock.System(),
+		Random:     mathrand.Float64,
+		Slots:      slots,
+		Logger:     logger,
+	}, command.DispatchConfig{
+		Policy:      buildRetryPolicy(cfg),
+		Lease:       cfg.Lease,
+		MaxInFlight: cfg.MaxInFlight,
+		UserAgent:   userAgent,
+	})
+	if err != nil {
+		return TenantLoop{}, err
+	}
+	return TenantLoop{Name: "webhook-dispatch", Interval: cfg.DispatchInterval, Run: func(ctx context.Context) error {
+		for range maxDispatchPerTick {
+			claimed, err := dispatch.Execute(ctx)
+			if err != nil || claimed == 0 || ctx.Err() != nil {
+				return err
+			}
+		}
+		return nil
+	}}, nil
+}
+
+func NewCleanupLoop(db *pgstore.DB, cfg Config, logger *slog.Logger) (TenantLoop, error) {
+	cleanup, err := command.NewCleanUpDeliveries(webhookspg.NewStore(db), clock.System(), cfg.Retention, logger)
+	if err != nil {
+		return TenantLoop{}, err
+	}
+	return TenantLoop{Name: "webhook-cleanup", Interval: cfg.CleanupInterval, Run: cleanup.Execute}, nil
+}
+
+func NewSender(policy *egress.Policy, cfg Config) *egress.Sender {
+	return egress.NewSender(policy, egress.SenderConfig{Timeout: cfg.SendTimeout}, clock.System())
+}
+
+// passThroughDeduper runs every event: the ingest is idempotent by the event id and by (subscription, event).
+type passThroughDeduper struct{}
+
+func (passThroughDeduper) ProcessOnce(ctx context.Context, _ string, _ ids.UUID, effect func(context.Context) error) (bool, error) {
+	return false, effect(ctx)
+}

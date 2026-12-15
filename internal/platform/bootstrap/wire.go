@@ -1,0 +1,207 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+
+	"github.com/kumi-labs/kumi-auth/go/auth"
+	"github.com/kumi-labs/kumi-auth/go/rotation"
+	"github.com/kumi-labs/kumi-core/go/clock"
+	"github.com/kumi-labs/kumi-runtime/go/app"
+	"github.com/kumi-labs/kumi-runtime/go/config"
+	"github.com/kumi-labs/kumi-store/go/postgres"
+	"github.com/kumi-labs/kumi-tenancy/go/tenancy"
+
+	"github.com/kumi-labs/platform-nagare/internal/platform/httpkit"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/egress"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/localkey"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/vault"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
+)
+
+const (
+	serviceName = "platform-nagare"
+	eventSource = "kumi/platform-nagare"
+)
+
+func Run(ctx context.Context, version string) error {
+	a, err := app.New(ctx, app.Options{ServiceName: serviceName, Version: version})
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load[Config]()
+	if err != nil {
+		return err
+	}
+	if err = checkDeliveryConfig(cfg); err != nil {
+		return err
+	}
+	workers, err := parseWorkerSelection(cfg, a.RunMode().RunsWorker())
+	if err != nil {
+		return err
+	}
+	resolver, err := buildResolver(cfg, a.Logger())
+	if err != nil {
+		return err
+	}
+	if err = addTenantWatcher(a, cfg, resolver); err != nil {
+		return err
+	}
+	db, closeDB, err := openDatabase(ctx, a, cfg, a.RunMode().RunsAPI() || workers.needsDatabase())
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+	if err = addComponents(a, cfg, resolver, db, workers, version); err != nil {
+		return err
+	}
+	return a.Run(ctx)
+}
+
+func openDatabase(ctx context.Context, a *app.App, cfg Config, needed bool) (*postgres.DB, func(), error) {
+	if !needed {
+		return nil, func() {}, nil
+	}
+	pool, err := postgres.NewPool(ctx, cfg.Database)
+	if err != nil {
+		return nil, nil, err
+	}
+	a.AddReadinessCheck("postgres", postgres.NewReadinessCheck(pool))
+	return postgres.NewDB(pool, postgres.WithSchemaSuffixes(schemaSuffix)), pool.Close, nil
+}
+
+func addComponents(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, workers Workers, version string) error {
+	policy, err := egress.NewPolicy(cfg.EgressDenyCIDRs, cfg.EgressAllowCIDRs)
+	if err != nil {
+		return err
+	}
+	var cipher domain.SecretCipher
+	if a.RunMode().RunsAPI() || workers.Dispatch {
+		if cipher, err = buildCipher(cfg); err != nil {
+			return err
+		}
+	}
+	if a.RunMode().RunsAPI() {
+		if err = addAPI(a, cfg, resolver, db, cipher, policy); err != nil {
+			return err
+		}
+	}
+	if !a.RunMode().RunsWorker() {
+		return nil
+	}
+	return addWorkers(a, cfg, resolver, db, cipher, policy, workers, version)
+}
+
+func parseWorkerSelection(cfg Config, runsWorker bool) (Workers, error) {
+	if !runsWorker {
+		return Workers{}, nil
+	}
+	return ParseWorkers(cfg.Workers)
+}
+
+func buildCipher(cfg Config) (domain.SecretCipher, error) {
+	switch cfg.SecretCipher {
+	case "vault":
+		transit, err := vault.NewTransitCipher(cfg.Vault)
+		if err != nil {
+			return nil, err
+		}
+		return vault.NewCachedCipher(transit, cfg.SecretCacheTTL, clock.System().Now), nil
+	case "local":
+		return localkey.NewCipherFromConfig(cfg.LocalKey)
+	default:
+		return nil, fmt.Errorf("NAGARE_SECRET_CIPHER %q is not vault or local", cfg.SecretCipher)
+	}
+}
+
+func addAPI(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, cipher domain.SecretCipher, guard domain.URLGuard) error {
+	authenticate, keys, err := buildAuthentication(cfg.Auth, resolver, a.Logger())
+	if err != nil {
+		return err
+	}
+	if err = addKeyRotationWatcher(a, cfg.AuthRotationBrokers, keys); err != nil {
+		return err
+	}
+	routes, err := NewWebhookRoutes(db, cipher, guard, cfg, a.Logger())
+	if err != nil {
+		return err
+	}
+	a.AddHTTPAPI("http-api", httpkit.NewRouter(a.Logger(), authenticate, routes))
+	return nil
+}
+
+func addWorkers(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) error {
+	if (workers.Ingest || workers.Provisioner) && len(cfg.KafkaBrokers) == 0 {
+		return errors.New("KAFKA_BROKERS is required to run the ingest and provisioner workers")
+	}
+	if workers.Provisioner {
+		if err := addProvisioner(a, cfg); err != nil {
+			return err
+		}
+	}
+	if workers.Ingest {
+		ingest, err := NewIngestConsumer(db, cfg, resolver, a.Logger())
+		if err != nil {
+			return err
+		}
+		a.AddWorker(ingest)
+	}
+	var loops []TenantLoop
+	if workers.Dispatch {
+		if cfg.DispatchConcurrency <= 0 {
+			return errors.New("NAGARE_DISPATCH_CONCURRENCY must be positive")
+		}
+		slots := make(chan struct{}, cfg.DispatchConcurrency)
+		loop, err := NewDispatchLoop(db, cipher, NewSender(policy, cfg), slots, cfg, "kumi-nagare/"+version, a.Logger())
+		if err != nil {
+			return err
+		}
+		loops = append(loops, loop)
+	}
+	if workers.Cleanup {
+		loop, err := NewCleanupLoop(db, cfg, a.Logger())
+		if err != nil {
+			return err
+		}
+		loops = append(loops, loop)
+	}
+	if len(loops) == 0 {
+		return nil
+	}
+	tenants, err := buildRegistry(cfg, cfg.Database.URL)
+	if err != nil {
+		return err
+	}
+	a.AddWorker(newTenantSupervisor(tenants, loops, cfg.TenantScanInterval, a.Logger()))
+	return nil
+}
+
+func buildAuthentication(cfg auth.Config, resolver tenancy.Resolver, logger *slog.Logger) (func(http.Handler) http.Handler, *auth.RemoteKeySet, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("token validation: %w", err)
+	}
+	keys := auth.NewRemoteKeySet(cfg.JWKSURL, auth.WithRefresh(cfg.JWKSRefreshEvery, cfg.JWKSMinRefreshWait))
+	verifier, err := auth.NewVerifier(keys, cfg.Issuer, cfg.Audience, cfg.Leeway)
+	if err != nil {
+		return nil, nil, fmt.Errorf("token validation: %w", err)
+	}
+	logger.Info("validating tokens against jwks", "jwks_url", cfg.JWKSURL, "issuer", cfg.Issuer, "audience", cfg.Audience)
+	authenticate, err := httpkit.NewAuthentication(verifier, resolver, logger)
+	return authenticate, keys, err
+}
+
+// addKeyRotationWatcher drops the JWKS cache as soon as Kagi announces a rotation; without it, a new kid is fetched on first sight.
+func addKeyRotationWatcher(a *app.App, brokers []string, keys rotation.Invalidator) error {
+	if len(brokers) == 0 {
+		return nil
+	}
+	watcher, err := rotation.NewWatcher(rotation.WatcherConfig{Brokers: brokers, Logger: a.Logger()}, keys)
+	if err != nil {
+		return fmt.Errorf("key rotation watcher: %w", err)
+	}
+	a.AddAPI(watcher)
+	return nil
+}

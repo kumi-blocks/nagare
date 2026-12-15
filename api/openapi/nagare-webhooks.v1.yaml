@@ -1,0 +1,681 @@
+openapi: 3.1.0
+info:
+  title: Kumi Webhooks API
+  version: 1.0.0
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+  description: |
+    Webhook subscriptions of Nagare, the Kumi streaming hub (ADR-0020): a tenant subscribes an
+    HTTPS endpoint to event types and receives each event as a signed `POST`.
+
+    ## Tenant
+    The tenant comes only from the `tid` claim of the access token. It never appears in the path,
+    the body or a header. The scope of each operation is in its `security` requirement (`bearerAuth`).
+
+    ## Event types
+    `GET /v1/event-types` lists the types a subscription can receive. A filter in `event_types` is a
+    type (`kura.transaction.created.v1`) or a prefix ending in `.*` at a segment boundary
+    (`kura.transaction.*`, `kura.*`). A filter that matches no listed type is `422` `NAGARE-0002`.
+    A subscription receives only events that happened after it was created.
+
+    ## Delivery
+    Each event is sent as a structured CloudEvent (`application/cloudevents+json`) with the
+    [Standard Webhooks](https://www.standardwebhooks.com/) headers:
+
+    | Header | Value |
+    |---|---|
+    | `webhook-id` | the event id; the same on every attempt and replay |
+    | `webhook-timestamp` | Unix seconds of the attempt |
+    | `webhook-signature` | `v1,<base64 HMAC-SHA256 of "<webhook-id>.<webhook-timestamp>.<body>">`; two space-separated signatures while a rotated secret overlaps |
+
+    Verify the signature with the subscription secret (the bytes after `whsec_`, base64-decoded),
+    reject timestamps more than 5 minutes away, and answer `2xx` quickly.
+
+    Delivery is at least once. A redelivery always carries the same `webhook-id`: deduplicate on it.
+    Events are not ordered; the resource in `data` carries its `version`.
+
+    ## Retries, dead deliveries and replay
+    Any answer other than `2xx`, a timeout (10 s), a network error or a redirect is a failure. A
+    failed delivery is retried after 30 s, 2 min, 10 min, 30 min, 1 h, 2 h and then every 4 h,
+    with jitter; `Retry-After` on `429` and `503` is honored up to 4 h. After 5 failures in a row the
+    subscription is probed with one delivery at a time and the others wait without using attempts.
+    A delivery that has not succeeded 72 h after it was created becomes `dead`. Dead deliveries are
+    listed with `status=dead` and sent again with `retry` or `replays`.
+
+    ## Secrets
+    The secret is returned once, when the subscription is created and when it is rotated. A rotation
+    keeps the previous secret signing alongside the new one for `overlap_seconds`.
+
+    ## Errors
+    All errors are `application/problem+json` (RFC 9457). Decide by `code`, never by `title` or
+    `detail`. Each operation lists the codes it can return in `x-kumi-error-codes`.
+servers:
+  - url: https://api.kumi.dev/webhooks
+    description: Provisional gateway host
+security:
+  - bearerAuth: []
+tags:
+  - name: event-types
+  - name: subscriptions
+  - name: deliveries
+
+paths:
+  /v1/event-types:
+    get:
+      tags: [event-types]
+      operationId: listEventTypes
+      summary: List the event types a subscription can receive
+      security: [{bearerAuth: ["webhooks:subscriptions:read"]}]
+      x-kumi-error-codes: [KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
+      responses:
+        "200":
+          description: Event types
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/EventTypeList"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /v1/subscriptions:
+    post:
+      tags: [subscriptions]
+      operationId: createSubscription
+      summary: Subscribe an endpoint to event types
+      description: |
+        Answers the secret once. There is no `Idempotency-Key`: replaying the answer would mean
+        storing the secret in clear. A retry after a lost answer creates a second subscription;
+        delete the one you did not keep.
+      security: [{bearerAuth: ["webhooks:subscriptions:write"]}]
+      x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015, NAGARE-0001, NAGARE-0002, NAGARE-0003]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateSubscriptionRequest"}
+            examples:
+              transactions:
+                value: {url: "https://hooks.example.com/kumi", event_types: ["kura.transaction.*"], description: Ledger postings}
+      responses:
+        "201":
+          description: Subscription created
+          headers:
+            Cache-Control: {$ref: "#/components/headers/NoStore"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SubscriptionWithSecret"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "422": {$ref: "#/components/responses/SubscriptionRefused"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+    get:
+      tags: [subscriptions]
+      operationId: listSubscriptions
+      summary: List subscriptions
+      security: [{bearerAuth: ["webhooks:subscriptions:read"]}]
+      x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0011, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: A page of subscriptions, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SubscriptionList"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /v1/subscriptions/{subscription_id}:
+    parameters:
+      - $ref: "#/components/parameters/SubscriptionId"
+    get:
+      tags: [subscriptions]
+      operationId: getSubscription
+      summary: Get a subscription
+      security: [{bearerAuth: ["webhooks:subscriptions:read"]}]
+      x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
+      responses:
+        "200":
+          description: The subscription
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Subscription"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+    patch:
+      tags: [subscriptions]
+      operationId: updateSubscription
+      summary: Change the endpoint, the filters, the description or pause the subscription
+      description: |
+        Only the fields sent change. `status: paused` stops sending; new deliveries keep being created
+        and wait, and still become `dead` 72 h after they were created.
+      security: [{bearerAuth: ["webhooks:subscriptions:write"]}]
+      x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015, NAGARE-0001, NAGARE-0002]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/UpdateSubscriptionRequest"}
+            examples:
+              pause:
+                value: {status: paused}
+      responses:
+        "200":
+          description: The subscription after the change
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Subscription"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/SubscriptionRefused"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+    delete:
+      tags: [subscriptions]
+      operationId: deleteSubscription
+      summary: Delete a subscription and its pending deliveries
+      security: [{bearerAuth: ["webhooks:subscriptions:write"]}]
+      x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
+      responses:
+        "204":
+          description: Deleted
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /v1/subscriptions/{subscription_id}/secret/rotate:
+    parameters:
+      - $ref: "#/components/parameters/SubscriptionId"
+    post:
+      tags: [subscriptions]
+      operationId: rotateSubscriptionSecret
+      summary: Issue a new signing secret
+      description: |
+        The new secret signs from now on. The previous one keeps signing alongside it until
+        `previous_secret_expires_at`, so the endpoint can switch without rejecting deliveries.
+        Rotating again drops any older secret at once.
+      security: [{bearerAuth: ["webhooks:subscriptions:write"]}]
+      x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RotateSecretRequest"}
+      responses:
+        "200":
+          description: The new secret
+          headers:
+            Cache-Control: {$ref: "#/components/headers/NoStore"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SecretRotation"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /v1/subscriptions/{subscription_id}/deliveries:
+    parameters:
+      - $ref: "#/components/parameters/SubscriptionId"
+    get:
+      tags: [deliveries]
+      operationId: listDeliveries
+      summary: List the deliveries of a subscription
+      security: [{bearerAuth: ["webhooks:deliveries:read"]}]
+      x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0011, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
+      parameters:
+        - $ref: "#/components/parameters/DeliveryStatusFilter"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: A page of deliveries, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DeliveryList"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /v1/subscriptions/{subscription_id}/deliveries/{delivery_id}:
+    parameters:
+      - $ref: "#/components/parameters/SubscriptionId"
+      - $ref: "#/components/parameters/DeliveryId"
+    get:
+      tags: [deliveries]
+      operationId: getDelivery
+      summary: Get a delivery with its attempts
+      security: [{bearerAuth: ["webhooks:deliveries:read"]}]
+      x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
+      responses:
+        "200":
+          description: The delivery
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DeliveryDetail"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/retry:
+    parameters:
+      - $ref: "#/components/parameters/SubscriptionId"
+      - $ref: "#/components/parameters/DeliveryId"
+    post:
+      tags: [deliveries]
+      operationId: retryDelivery
+      summary: Send a dead or pending delivery now
+      description: |
+        A `dead` delivery goes back to `pending` with its attempts and expiry reset. A `pending` one is moved to now and
+        keeps its attempts, expiry and the subscription's circuit. A delivered one, or one being sent at this moment,
+        is `409` `NAGARE-0004`.
+      security: [{bearerAuth: ["webhooks:deliveries:write"]}]
+      x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015, NAGARE-0004]
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Delivery"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/DeliveryConflict"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /v1/subscriptions/{subscription_id}/replays:
+    parameters:
+      - $ref: "#/components/parameters/SubscriptionId"
+    post:
+      tags: [deliveries]
+      operationId: replayDeadDeliveries
+      summary: Send again the dead deliveries of a period
+      description: |
+        Every `dead` delivery of the subscription whose event happened in `[since, until)` goes back to
+        `pending`, up to 10 000 per call. Call again while `replayed` is 10 000.
+      security: [{bearerAuth: ["webhooks:deliveries:write"]}]
+      x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ReplayRequest"}
+            examples:
+              last_day:
+                value: {since: "2026-12-13T00:00:00.000Z", until: "2026-12-14T00:00:00.000Z"}
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ReplayResult"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+webhooks:
+  event:
+    post:
+      operationId: receiveEvent
+      summary: An event delivered to a subscription endpoint
+      security: []
+      parameters:
+        - {name: webhook-id, in: header, required: true, description: Event id; the deduplication key., schema: {$ref: "#/components/schemas/Id"}}
+        - {name: webhook-timestamp, in: header, required: true, description: Unix seconds of this attempt., schema: {type: string}}
+        - {name: webhook-signature, in: header, required: true, description: "`v1,<base64>` signatures, space-separated.", schema: {type: string}}
+        - {name: traceparent, in: header, description: W3C trace context of the delivery., schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/cloudevents+json:
+            schema: {$ref: "#/components/schemas/WebhookEvent"}
+      responses:
+        "200":
+          description: Any 2xx confirms the delivery
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: The `tid` claim selects the tenant.
+
+  parameters:
+    SubscriptionId:
+      name: subscription_id
+      in: path
+      required: true
+      schema: {$ref: "#/components/schemas/Id"}
+    DeliveryId:
+      name: delivery_id
+      in: path
+      required: true
+      schema: {$ref: "#/components/schemas/Id"}
+    Limit:
+      name: limit
+      in: query
+      schema: {type: integer, format: int32, minimum: 1, maximum: 200, default: 50}
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque value of `page.next_cursor`. Only valid with the same filters.
+      schema: {type: string}
+    DeliveryStatusFilter:
+      name: status
+      in: query
+      schema: {$ref: "#/components/schemas/DeliveryStatus"}
+
+  headers:
+    NoStore:
+      description: "`no-store`: the body carries a secret."
+      schema: {type: string}
+    RateLimit:
+      description: IETF RateLimit header fields draft.
+      schema: {type: string}
+    RateLimitPolicy:
+      description: IETF RateLimit header fields draft.
+      schema: {type: string}
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema: {type: integer}
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unauthorized:
+      description: Missing or invalid token, or tenant not resolved
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Forbidden:
+      description: Scope missing or module not contracted
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NotFound:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    SubscriptionRefused:
+      description: Endpoint refused, unknown event type or subscription limit reached
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    DeliveryConflict:
+      description: The delivery was already delivered
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    TooManyRequests:
+      description: Quota exceeded
+      headers:
+        Retry-After: {$ref: "#/components/headers/RetryAfter"}
+        RateLimit: {$ref: "#/components/headers/RateLimit"}
+        RateLimit-Policy: {$ref: "#/components/headers/RateLimitPolicy"}
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    InternalError:
+      description: Unexpected error
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unavailable:
+      description: Service unavailable
+      headers:
+        Retry-After: {$ref: "#/components/headers/RetryAfter"}
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+
+  schemas:
+    Id:
+      type: string
+      format: uuid
+      description: UUIDv7 generated by the server
+    Page:
+      type: object
+      required: [has_more]
+      properties:
+        next_cursor:
+          type: string
+          description: Present when `has_more` is true
+        has_more: {type: boolean}
+    EventType:
+      type: object
+      required: [type, description]
+      properties:
+        type: {type: string, examples: [kura.transaction.created.v1]}
+        description: {type: string}
+    EventTypeList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: {$ref: "#/components/schemas/EventType"}
+    EventTypeFilter:
+      type: string
+      minLength: 1
+      maxLength: 200
+      pattern: "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)*(\\.\\*)?$"
+      description: An event type or a prefix ending in `.*`.
+    SubscriptionStatus:
+      type: string
+      enum: [active, paused]
+    WebhookURL:
+      type: string
+      format: uri
+      maxLength: 2048
+      description: |
+        `https` URL on port 443 or 1024-65535, without user info. Hosts that resolve to private,
+        loopback, link-local or other reserved addresses are refused.
+    CreateSubscriptionRequest:
+      type: object
+      required: [url, event_types]
+      properties:
+        url: {$ref: "#/components/schemas/WebhookURL"}
+        event_types:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: {$ref: "#/components/schemas/EventTypeFilter"}
+        description: {type: string, maxLength: 255}
+    UpdateSubscriptionRequest:
+      type: object
+      minProperties: 1
+      properties:
+        url: {$ref: "#/components/schemas/WebhookURL"}
+        event_types:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: {$ref: "#/components/schemas/EventTypeFilter"}
+        description: {type: string, maxLength: 255}
+        status: {$ref: "#/components/schemas/SubscriptionStatus"}
+    Subscription:
+      type: object
+      required: [id, url, event_types, status, version, created_at, updated_at]
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        url: {$ref: "#/components/schemas/WebhookURL"}
+        event_types:
+          type: array
+          items: {$ref: "#/components/schemas/EventTypeFilter"}
+        description: {type: string}
+        status: {$ref: "#/components/schemas/SubscriptionStatus"}
+        version: {type: integer, format: int64}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    SubscriptionWithSecret:
+      type: object
+      required: [subscription, secret]
+      properties:
+        subscription: {$ref: "#/components/schemas/Subscription"}
+        secret:
+          type: string
+          description: "`whsec_` followed by base64 of 32 random bytes. Shown only now."
+    SubscriptionList:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items: {$ref: "#/components/schemas/Subscription"}
+        page: {$ref: "#/components/schemas/Page"}
+    RotateSecretRequest:
+      type: object
+      properties:
+        overlap_seconds:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 604800
+          default: 86400
+          description: How long the previous secret keeps signing.
+    SecretRotation:
+      type: object
+      required: [secret]
+      properties:
+        secret:
+          type: string
+          description: The new secret. Shown only now.
+        previous_secret_expires_at:
+          type: string
+          format: date-time
+          description: Absent when `overlap_seconds` is 0.
+    DeliveryStatus:
+      type: string
+      enum: [pending, delivered, dead]
+    Delivery:
+      type: object
+      required: [id, subscription_id, event_id, event_type, status, attempts, created_at]
+      properties:
+        id: {$ref: "#/components/schemas/Id"}
+        subscription_id: {$ref: "#/components/schemas/Id"}
+        event_id: {$ref: "#/components/schemas/Id"}
+        event_type: {type: string}
+        status: {$ref: "#/components/schemas/DeliveryStatus"}
+        attempts: {type: integer, format: int32}
+        next_attempt_at: {type: string, format: date-time, description: Present while `pending`.}
+        last_attempt_at: {type: string, format: date-time}
+        last_response_status: {type: integer, format: int32}
+        last_error: {type: string, description: Network or timeout error of the last attempt.}
+        delivered_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+    DeliveryAttempt:
+      type: object
+      required: [number, attempted_at, duration_ms]
+      properties:
+        number: {type: integer, format: int32}
+        attempted_at: {type: string, format: date-time}
+        response_status: {type: integer, format: int32}
+        duration_ms: {type: integer, format: int64}
+        error: {type: string}
+    DeliveryDetail:
+      type: object
+      required: [delivery, attempts]
+      properties:
+        delivery: {$ref: "#/components/schemas/Delivery"}
+        attempts:
+          type: array
+          items: {$ref: "#/components/schemas/DeliveryAttempt"}
+    DeliveryList:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items: {$ref: "#/components/schemas/Delivery"}
+        page: {$ref: "#/components/schemas/Page"}
+    ReplayRequest:
+      type: object
+      required: [since, until]
+      properties:
+        since: {type: string, format: date-time}
+        until: {type: string, format: date-time}
+    ReplayResult:
+      type: object
+      required: [replayed]
+      properties:
+        replayed: {type: integer, format: int32}
+    WebhookEvent:
+      type: object
+      required: [specversion, id, source, type, time, datacontenttype, data]
+      properties:
+        specversion: {type: string, const: "1.0"}
+        id: {$ref: "#/components/schemas/Id"}
+        source: {type: string, examples: [kumi/core-kura]}
+        type: {type: string, examples: [kura.transaction.created.v1]}
+        subject: {type: string, description: Id of the resource that changed.}
+        time: {type: string, format: date-time}
+        datacontenttype: {type: string, const: application/json}
+        data:
+          type: object
+          description: The resource after the change, as the block's API returns it.
+    FieldError:
+      type: object
+      required: [field, code]
+      properties:
+        field: {type: string}
+        code: {type: string}
+        message: {type: string}
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer, format: int32}
+        code: {type: string, pattern: "^[A-Z][A-Z0-9]*-[0-9]{4}$"}
+        detail: {type: string}
+        instance: {type: string}
+        trace_id: {type: string}
+        errors:
+          type: array
+          items: {$ref: "#/components/schemas/FieldError"}

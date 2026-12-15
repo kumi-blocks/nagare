@@ -1,0 +1,12 @@
+# A última regra que casa com o caminho vence. Módulo novo ganha uma linha aqui (ADR-0004).
+*                                          @kumi/platform
+
+/internal/platform/                        @kumi/platform
+
+/api/                                      @kumi/nagare
+
+/internal/webhooks/                        @kumi/nagare
+/migrations/nagare/                        @kumi/nagare
+
+/.golangci.yml                             @kumi/platform
+/CODEOWNERS                                @kumi/platform

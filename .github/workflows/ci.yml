@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ['**.md', 'docs/**']
+  push:
+    branches: [develop]
+    paths-ignore: ['**.md', 'docs/**']
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    if: ${{ !github.event.pull_request.draft && (github.base_ref != 'main' || startsWith(github.head_ref, 'hotfix/')) }}
+    uses: kumi-labs/kumi-tools/.github/workflows/go-ci.yml@develop
+    with:
+      integration-targets: '["test-integration"]'
+    secrets: inherit
+
+  ci-ok:
+    if: ${{ always() && github.event_name == 'pull_request' && !github.event.pull_request.draft && (github.base_ref != 'main' || startsWith(github.head_ref, 'hotfix/')) }}
+    needs: [go]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All CI jobs passed
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: test "$FAILED" = false
+
+  cd:
+    needs: [go, ci-ok]
+    if: ${{ !failure() && !cancelled() && !github.event.pull_request.draft && (github.base_ref == 'develop' || github.ref == 'refs/heads/develop') }}
+    uses: kumi-labs/kumi-tools/.github/workflows/cd.yml@develop
+    permissions:
+      contents: read
+      packages: write
+    with:
+      images: '[{"name": "platform-nagare", "target": "service"}]'
+      gitops-file: environments/dev/platform-nagare/image.yaml
+      argocd-app: dev-platform-nagare
+    secrets: inherit

@@ -1,0 +1,20 @@
+# Event types a subscription can receive (ADR-0020). A type missing here is never consumed or delivered.
+types:
+  - type: kura.transaction.created.v1
+    topic: kura.transaction.v1
+    description: A transaction was posted to the ledger. `data` is the transaction.
+  - type: kura.transaction.reversed.v1
+    topic: kura.transaction.v1
+    description: A transaction was reversed. `data` is the original transaction, now reversed.
+  - type: kura.hold.created.v1
+    topic: kura.hold.v1
+    description: A hold reserved funds. `data` is the hold.
+  - type: kura.hold.committed.v1
+    topic: kura.hold.v1
+    description: A hold was committed into a transaction. `data` is the hold.
+  - type: kura.hold.canceled.v1
+    topic: kura.hold.v1
+    description: A hold was canceled on request. `data` is the hold, with `cancel_reason` `requested`.
+  - type: kura.hold.expired.v1
+    topic: kura.hold.v1
+    description: A hold expired and released its funds. `data` is the hold, with `cancel_reason` `expired`.

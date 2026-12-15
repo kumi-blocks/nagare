@@ -1,0 +1,69 @@
+//go:build integration
+
+package integration
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kumi-labs/kumi-testkit/go/pgtest"
+	"github.com/kumi-labs/kumi-testkit/go/tenanttest"
+
+	"github.com/kumi-labs/platform-nagare/internal/platform/migrate"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/localkey"
+	"github.com/kumi-labs/platform-nagare/migrations"
+)
+
+func TestASingleTenantInstallDeliversWithoutHashiraOrVault(t *testing.T) {
+	solo, err := tenanttest.NewSingle("tenant_solo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrator, err := migrate.New(slog.New(slog.DiscardHandler), migrate.Options{
+		DatabaseURL: adminURL,
+		AppRole:     pgtest.AppRole,
+		Source:      migrations.FS,
+		BaseSchemas: solo.ListSchemas(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = migrator.Up(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	keyFile := filepath.Join(t.TempDir(), "nagare-secret-key")
+	if err = os.WriteFile(keyFile, []byte(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{42}, 32))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := localkey.NewCipherFromConfig(localkey.Config{KeyFile: keyFile, KeyVersion: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tenant := solo.FindTenant(t, "tenant_solo")
+	n := startNagareWith(t, solo.Resolver, cipher)
+	ep := newEndpoint(t)
+	sub := n.subscribe(tenant, ep, "kura.transaction.*", "kura.hold.*")
+	var ciphertext string
+	queryAdmin(t, &ciphertext, "SELECT ciphertext FROM tenant_solo_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.Id.String())
+	if !strings.HasPrefix(ciphertext, "local:v1:") || strings.Contains(ciphertext, strings.TrimPrefix(sub.Secret, "whsec_")) {
+		t.Fatalf("stored secret %q is not a local ciphertext", ciphertext)
+	}
+
+	n.startDispatch(tenant, ep)
+	events := []kuraEvent{newTransactionEvent(), newTransactionEvent(), newHoldEvent("kura.hold.expired.v1", "expired")}
+	publish(t, tenant, events...)
+	waitForAccepted(t, ep, events, 20*time.Second)
+	time.Sleep(500 * time.Millisecond)
+	checkAcceptedOnce(t, ep, events)
+	if bad := ep.listBadSigned(); len(bad) > 0 {
+		t.Errorf("%d requests failed signature verification: %v", len(bad), bad)
+	}
+}

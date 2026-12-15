@@ -1,0 +1,30 @@
+name: release
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, closed]
+  push:
+    branches: [main]
+
+concurrency:
+  group: release-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: kumi-labs/kumi-tools/.github/workflows/release-pipeline.yml@main
+    permissions:
+      contents: write
+      packages: write
+      issues: write
+      pull-requests: read
+    with:
+      images: '[{"name": "platform-nagare", "target": "service"}]'
+      tag-prefixes: api/gen/go
+      docs-block: nagare
+      gitops-file: environments/release/platform-nagare/image.yaml
+    secrets: inherit
