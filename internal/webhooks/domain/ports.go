@@ -29,11 +29,22 @@ type SubscriptionReader interface {
 	ListSubscriptions(ctx context.Context, req page.Request) ([]Subscription, error)
 }
 
-// SecretCipher encrypts the signing secrets at rest. The key provider behind it is swappable (Vault Transit
-// today, a customer KMS in BYOC); the ciphertext names its provider.
+// SecretCipher encrypts the signing secrets at rest through the key port (ADR-0032); the ciphertext names its provider.
 type SecretCipher interface {
 	Encrypt(ctx context.Context, tenantID ids.UUID, plaintext []byte) (string, error)
 	Decrypt(ctx context.Context, tenantID ids.UUID, ciphertext string) ([]byte, error)
+	NeedsRewrap(ciphertext string) bool
+}
+
+type StoredSecret struct {
+	SubscriptionID ids.UUID
+	Version        int
+	Ciphertext     string
+}
+
+type SecretStore interface {
+	ListStoredSecrets(ctx context.Context) ([]StoredSecret, error)
+	ReplaceCiphertext(ctx context.Context, secret StoredSecret, ciphertext string) (bool, error)
 }
 
 type ClaimRequest struct {

@@ -30,6 +30,7 @@ var (
 	_ domain.SubscriptionReader     = (*Store)(nil)
 	_ domain.DeliveryRepository     = (*Store)(nil)
 	_ domain.DeliveryReader         = (*Store)(nil)
+	_ domain.SecretStore            = (*Store)(nil)
 )
 
 func NewStore(db *pgstore.DB) *Store {

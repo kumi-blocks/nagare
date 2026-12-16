@@ -187,3 +187,34 @@ func mapNotFound(err error, id ids.UUID) error {
 func newSubscriptionNotFound(id ids.UUID) error {
 	return errs.Newf(errs.NotFound, "subscription %s does not exist", id)
 }
+
+func (s *Store) ListStoredSecrets(ctx context.Context) ([]domain.StoredSecret, error) {
+	var secrets []domain.StoredSecret
+	err := s.runOperation(ctx, "list_stored_secrets", func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT subscription_id, version, ciphertext FROM subscription_secrets ORDER BY subscription_id, version`)
+		if err != nil {
+			return fmt.Errorf("postgres: list stored secrets: %w", err)
+		}
+		secrets, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.StoredSecret, error) {
+			var secret domain.StoredSecret
+			return secret, row.Scan(&secret.SubscriptionID, &secret.Version, &secret.Ciphertext)
+		})
+		return err
+	})
+	return secrets, err
+}
+
+func (s *Store) ReplaceCiphertext(ctx context.Context, secret domain.StoredSecret, ciphertext string) (bool, error) {
+	var replaced bool
+	err := s.runOperation(ctx, "replace_ciphertext", func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE subscription_secrets SET ciphertext = $4
+			WHERE subscription_id = $1 AND version = $2 AND ciphertext = $3`,
+			secret.SubscriptionID, secret.Version, secret.Ciphertext, ciphertext)
+		if err != nil {
+			return fmt.Errorf("postgres: replace ciphertext: %w", err)
+		}
+		replaced = tag.RowsAffected() == 1
+		return nil
+	})
+	return replaced, err
+}

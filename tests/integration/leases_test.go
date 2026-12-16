@@ -67,7 +67,7 @@ func TestASecretNagareCannotDecryptBacksOffWithoutBlamingTheEndpoint(t *testing.
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	sub := n.subscribe(tenant, ep, "kura.hold.expired.v1")
-	execAdmin(t, "UPDATE tenant_e_nagare.subscription_secrets SET ciphertext = 'vault:v1:broken' WHERE subscription_id = $1",
+	execAdmin(t, "UPDATE tenant_e_nagare.subscription_secrets SET ciphertext = 'kk1.vault.broken' WHERE subscription_id = $1",
 		sub.Subscription.Id.String())
 	n.startDispatch(tenant, ep)
 	publish(t, tenant, newHoldEvent("kura.hold.expired.v1", "expired"))

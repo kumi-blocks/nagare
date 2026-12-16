@@ -25,6 +25,8 @@ import (
 	"github.com/kumi-labs/kumi-core/go/clock"
 	"github.com/kumi-labs/kumi-core/go/ids"
 	"github.com/kumi-labs/kumi-events/go/cloudevent"
+	"github.com/kumi-labs/kumi-keys/go/keys"
+	"github.com/kumi-labs/kumi-keys/go/keys/vaulttransit"
 	"github.com/kumi-labs/kumi-store/go/outbox"
 	"github.com/kumi-labs/kumi-store/go/postgres"
 	"github.com/kumi-labs/kumi-tenancy/go/tenancy"
@@ -35,6 +37,7 @@ import (
 	"github.com/kumi-labs/platform-nagare/internal/platform/bootstrap"
 	"github.com/kumi-labs/platform-nagare/internal/platform/httpkit"
 	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/egress"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/keyport"
 	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/vault"
 	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
 )
@@ -60,11 +63,30 @@ type nagare struct {
 
 func startNagare(t *testing.T) *nagare {
 	t.Helper()
-	transit, err := vault.NewTransitCipher(vault.Config{Address: vaultAddress, Token: vaultToken})
+	return startNagareWith(t, tenants.Resolver, newVaultCipher(t))
+}
+
+// newVaultCipher seals with the key port on Vault Transit and still reads the vault:v<n>: secrets written before it.
+func newVaultCipher(t *testing.T) *keyport.Cipher {
+	t.Helper()
+	port, err := keys.Open(context.Background(), keys.Config{
+		Provider:    vaulttransit.ProviderName,
+		CipherKey:   transitKey,
+		DEKCacheTTL: time.Minute,
+		Vault:       keys.VaultConfig{Address: vaultAddress, Token: vaultToken, TransitMount: "transit"},
+	}, vaulttransit.Factory{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return startNagareWith(t, tenants.Resolver, vault.NewCachedCipher(transit, time.Minute, time.Now))
+	legacy, err := newLegacyVault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keyport.NewCipher(port.Cipher(), map[string]keyport.LegacyReader{"vault:": legacy})
+}
+
+func newLegacyVault() (*vault.TransitCipher, error) {
+	return vault.NewTransitCipher(vault.Config{Address: vaultAddress, Token: vaultToken, Mount: "transit", Key: transitKey})
 }
 
 // startNagareWith runs the API and the ingest consumer against the given tenant source and secret cipher.

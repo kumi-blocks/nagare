@@ -15,8 +15,6 @@ import (
 
 	"github.com/kumi-labs/kumi-core/go/ids"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
 )
 
 const (
@@ -41,8 +39,6 @@ type TransitCipher struct {
 	key    string
 	client *http.Client
 }
-
-var _ domain.SecretCipher = (*TransitCipher)(nil)
 
 func NewTransitCipher(cfg Config) (*TransitCipher, error) {
 	if cfg.Address == "" || cfg.Token == "" {

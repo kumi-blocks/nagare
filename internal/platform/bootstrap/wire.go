@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 
 	"github.com/kumi-labs/kumi-auth/go/auth"
 	"github.com/kumi-labs/kumi-auth/go/rotation"
-	"github.com/kumi-labs/kumi-core/go/clock"
+	"github.com/kumi-labs/kumi-keys/go/keys"
+	keyslocal "github.com/kumi-labs/kumi-keys/go/keys/localkey"
+	"github.com/kumi-labs/kumi-keys/go/keys/vaulttransit"
 	"github.com/kumi-labs/kumi-runtime/go/app"
 	"github.com/kumi-labs/kumi-runtime/go/config"
 	"github.com/kumi-labs/kumi-store/go/postgres"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/kumi-labs/platform-nagare/internal/platform/httpkit"
 	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/egress"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/keyport"
 	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/localkey"
 	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/vault"
 	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
@@ -79,8 +83,8 @@ func addComponents(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgr
 		return err
 	}
 	var cipher domain.SecretCipher
-	if a.RunMode().RunsAPI() || workers.Dispatch {
-		if cipher, err = buildCipher(cfg); err != nil {
+	if a.RunMode().RunsAPI() || workers.Dispatch || workers.Cleanup {
+		if cipher, err = buildCipher(context.Background(), cfg, os.LookupEnv); err != nil {
 			return err
 		}
 	}
@@ -102,19 +106,42 @@ func parseWorkerSelection(cfg Config, runsWorker bool) (Workers, error) {
 	return ParseWorkers(cfg.Workers)
 }
 
-func buildCipher(cfg Config) (domain.SecretCipher, error) {
-	switch cfg.SecretCipher {
-	case "vault":
+func buildCipher(ctx context.Context, cfg Config, lookup func(string) (string, bool)) (domain.SecretCipher, error) {
+	keysCfg, err := keys.ConfigFromLookup(lookup)
+	if err != nil {
+		return nil, err
+	}
+	if keysCfg.CipherKey == "" {
+		keysCfg.CipherKey = keyport.DefaultCipherKey
+	}
+	port, err := keys.Open(ctx, keysCfg, keyslocal.Factory{}, vaulttransit.Factory{})
+	if err != nil {
+		return nil, err
+	}
+	legacy, err := buildLegacyReaders(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return keyport.NewCipher(port.Cipher(), legacy), nil
+}
+
+func buildLegacyReaders(cfg Config) (map[string]keyport.LegacyReader, error) {
+	legacy := map[string]keyport.LegacyReader{}
+	if cfg.Vault.Address != "" {
 		transit, err := vault.NewTransitCipher(cfg.Vault)
 		if err != nil {
 			return nil, err
 		}
-		return vault.NewCachedCipher(transit, cfg.SecretCacheTTL, clock.System().Now), nil
-	case "local":
-		return localkey.NewCipherFromConfig(cfg.LocalKey)
-	default:
-		return nil, fmt.Errorf("NAGARE_SECRET_CIPHER %q is not vault or local", cfg.SecretCipher)
+		legacy["vault:"] = transit
 	}
+	if cfg.LocalKey.KeyFile != "" {
+		local, err := localkey.NewCipherFromConfig(cfg.LocalKey)
+		if err != nil {
+			return nil, err
+		}
+		legacy["local:"] = local
+	}
+	return legacy, nil
 }
 
 func addAPI(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, cipher domain.SecretCipher, guard domain.URLGuard) error {
@@ -166,7 +193,7 @@ func addWorkers(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.
 		if err != nil {
 			return err
 		}
-		loops = append(loops, loop)
+		loops = append(loops, loop, NewRewrapLoop(db, cipher, cfg, a.Logger()))
 	}
 	if len(loops) == 0 {
 		return nil

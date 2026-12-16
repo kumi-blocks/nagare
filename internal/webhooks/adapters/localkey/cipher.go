@@ -16,8 +16,6 @@ import (
 	"strings"
 
 	"github.com/kumi-labs/kumi-core/go/ids"
-
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
 )
 
 const (
@@ -31,20 +29,16 @@ type Config struct {
 	KeyVersion int    `env:"NAGARE_SECRET_KEY_VERSION" envDefault:"1"`
 }
 
-// Cipher seals webhook secrets with AES-256-GCM under a key derived per tenant (HKDF-SHA256) from one master key.
-// The ciphertext is local:v<version>:<base64(nonce|sealed)>. Only the loaded version decrypts: changing
-// NAGARE_SECRET_KEY_VERSION leaves every stored secret unreadable until a keyring exists (KUM-81).
+// Cipher reads the local:v<version>: secrets written before the key port (ADR-0032), until the rewrap moves them.
 type Cipher struct {
 	master  []byte
 	version int
 	prefix  string
 }
 
-var _ domain.SecretCipher = (*Cipher)(nil)
-
 func NewCipherFromConfig(cfg Config) (*Cipher, error) {
 	if cfg.KeyFile == "" {
-		return nil, errors.New("localkey: NAGARE_SECRET_KEY_FILE is required with NAGARE_SECRET_CIPHER=local")
+		return nil, errors.New("localkey: NAGARE_SECRET_KEY_FILE is required")
 	}
 	raw, err := os.ReadFile(cfg.KeyFile)
 	if err != nil {

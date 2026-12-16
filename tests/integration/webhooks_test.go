@@ -203,7 +203,7 @@ func TestSecretsAreEncryptedPerTenantAndRotate(t *testing.T) {
 
 	var ciphertext string
 	queryAdmin(t, &ciphertext, "SELECT ciphertext FROM tenant_d_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.Id.String())
-	if !strings.HasPrefix(ciphertext, "vault:v1:") || strings.Contains(ciphertext, strings.TrimPrefix(sub.Secret, "whsec_")) {
+	if !strings.HasPrefix(ciphertext, "kk1.vault.") || strings.Contains(ciphertext, strings.TrimPrefix(sub.Secret, "whsec_")) {
 		t.Fatalf("stored secret %q is not a transit ciphertext", ciphertext)
 	}
 	plain, err := n.cipher.Decrypt(context.Background(), tenant.ID, ciphertext)

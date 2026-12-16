@@ -10,6 +10,7 @@ require (
 	github.com/kumi-labs/kumi-auth/go v0.1.0
 	github.com/kumi-labs/kumi-core/go v0.1.0
 	github.com/kumi-labs/kumi-events/go v0.1.0
+	github.com/kumi-labs/kumi-keys/go v0.1.0
 	github.com/kumi-labs/kumi-runtime/go v0.2.0
 	github.com/kumi-labs/kumi-store/go v0.1.0
 	github.com/kumi-labs/kumi-tenancy/go v0.1.0
@@ -113,3 +114,5 @@ require (
 )
 
 replace github.com/kumi-labs/platform-nagare/api/gen/go => ./api/gen/go
+
+replace github.com/kumi-labs/kumi-keys/go => ../../libs/kumi-keys/go

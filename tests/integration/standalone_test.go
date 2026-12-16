@@ -13,11 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kumi-labs/kumi-keys/go/keys"
+	keyslocal "github.com/kumi-labs/kumi-keys/go/keys/localkey"
 	"github.com/kumi-labs/kumi-testkit/go/pgtest"
 	"github.com/kumi-labs/kumi-testkit/go/tenanttest"
 
 	"github.com/kumi-labs/platform-nagare/internal/platform/migrate"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/localkey"
+	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/keyport"
 	"github.com/kumi-labs/platform-nagare/migrations"
 )
 
@@ -38,14 +40,23 @@ func TestASingleTenantInstallDeliversWithoutHashiraOrVault(t *testing.T) {
 	if err = migrator.Up(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	keyFile := filepath.Join(t.TempDir(), "nagare-secret-key")
+	keyDir := t.TempDir()
+	if err = os.MkdirAll(filepath.Join(keyDir, keyport.DefaultCipherKey), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keyFile := filepath.Join(keyDir, keyport.DefaultCipherKey, "v1")
 	if err = os.WriteFile(keyFile, []byte(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{42}, 32))+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cipher, err := localkey.NewCipherFromConfig(localkey.Config{KeyFile: keyFile, KeyVersion: 1})
+	port, err := keys.Open(context.Background(), keys.Config{
+		Provider:  keyslocal.ProviderName,
+		CipherKey: keyport.DefaultCipherKey,
+		Local:     keys.LocalConfig{Dir: keyDir},
+	}, keyslocal.Factory{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	cipher := keyport.NewCipher(port.Cipher(), nil)
 
 	tenant := solo.FindTenant(t, "tenant_solo")
 	n := startNagareWith(t, solo.Resolver, cipher)
@@ -53,7 +64,7 @@ func TestASingleTenantInstallDeliversWithoutHashiraOrVault(t *testing.T) {
 	sub := n.subscribe(tenant, ep, "kura.transaction.*", "kura.hold.*")
 	var ciphertext string
 	queryAdmin(t, &ciphertext, "SELECT ciphertext FROM tenant_solo_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.Id.String())
-	if !strings.HasPrefix(ciphertext, "local:v1:") || strings.Contains(ciphertext, strings.TrimPrefix(sub.Secret, "whsec_")) {
+	if !strings.HasPrefix(ciphertext, "kk1.local.") || strings.Contains(ciphertext, strings.TrimPrefix(sub.Secret, "whsec_")) {
 		t.Fatalf("stored secret %q is not a local ciphertext", ciphertext)
 	}
 

@@ -135,6 +135,11 @@ func NewCleanupLoop(db *pgstore.DB, cfg Config, logger *slog.Logger) (TenantLoop
 	return TenantLoop{Name: "webhook-cleanup", Interval: cfg.CleanupInterval, Run: cleanup.Execute}, nil
 }
 
+func NewRewrapLoop(db *pgstore.DB, cipher domain.SecretCipher, cfg Config, logger *slog.Logger) TenantLoop {
+	rewrap := command.NewRewrapSecrets(webhookspg.NewStore(db), cipher, logger)
+	return TenantLoop{Name: "webhook-rewrap", Interval: cfg.RewrapInterval, Run: rewrap.Execute}
+}
+
 func NewSender(policy *egress.Policy, cfg Config) *egress.Sender {
 	return egress.NewSender(policy, egress.SenderConfig{Timeout: cfg.SendTimeout}, clock.System())
 }

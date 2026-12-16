@@ -33,7 +33,7 @@ O contrato mora aqui (ADR-0009): `api/openapi/nagare-webhooks.v1.yaml` e `api/er
 | `GET .../{subscription_id}/deliveries` e `GET .../deliveries/{delivery_id}` | `webhooks:deliveries:read` |
 | `POST .../deliveries/{delivery_id}/retry` e `POST .../{subscription_id}/replays` | `webhooks:deliveries:write` |
 
-- O segredo `whsec_...` só aparece na criação e na rotação. No banco ele fica cifrado pela porta `SecretCipher`; o adaptador é o Vault Transit, com chave derivada por tenant.
+- O segredo `whsec_...` só aparece na criação e na rotação. No banco ele fica cifrado pela porta `SecretCipher`, implementada sobre a porta de chaves do `kumi-keys` (ADR-0032): envelope `kk1.<provedor>.…` com uma DEK por segredo e o tenant no contexto. O provedor (`vault`, `local` ou `aws`) vem das variáveis `KEYS_*`.
 - A URL do cliente passa pela política de egress na criação, na edição e de novo no `Dialer` de cada envio (`internal/webhooks/adapters/egress`).
 
 ## Configuração
@@ -41,12 +41,14 @@ O contrato mora aqui (ADR-0009): `api/openapi/nagare-webhooks.v1.yaml` e `api/er
 | Variável | Padrão | Para |
 |---|---|---|
 | `NAGARE_WORKERS` | `ingest,dispatch,cleanup` | workers deste processo (`provisioner` também) |
-| `NAGARE_SECRET_CIPHER` | `vault` | quem cifra os segredos das assinaturas: `vault` (Transit) ou `local` (chave mestra em arquivo, para instalação sem Vault) |
-| `NAGARE_VAULT_ADDRESS`, `NAGARE_VAULT_TOKEN` | | Vault Transit |
-| `NAGARE_VAULT_TRANSIT_MOUNT`, `NAGARE_VAULT_TRANSIT_KEY` | `transit`, `nagare-webhook-secrets` | chave com `derived=true` |
-| `NAGARE_SECRET_CACHE_TTL` | `5m` | quanto um segredo decifrado fica em memória |
-| `NAGARE_SECRET_KEY_FILE` | | com `local`: arquivo com o base64 de 32 bytes aleatórios (`openssl rand -base64 32`). Sem ele, ou com outro tamanho, o processo não sobe. A chave nunca vai para o log |
-| `NAGARE_SECRET_KEY_VERSION` | `1` | com `local`: versão gravada no cifrado (`local:v<n>:`). Só a versão carregada decifra: trocar o valor deixa ilegíveis os segredos já gravados, até a rotação do KUM-81 |
+| `KEYS_PROVIDER` | | obrigatória: `vault`, `local` ou `aws` (README do `kumi-keys`) |
+| `KEYS_CIPHER_KEY` | `nagare-webhook-secrets` | chave que embrulha as DEKs. No Vault, a chave Transit precisa de `derived=true` |
+| `KEYS_DEK_CACHE_TTL` | `5m` | quanto uma DEK aberta fica em memória; `0` desliga |
+| `KEYS_VAULT_*`, `KEYS_LOCAL_DIR`, `KEYS_AWS_*` | | acesso ao provedor escolhido |
+| `KEYS_DECRYPT_FALLBACK_PROVIDER`, `KEYS_FALLBACK_*` | | provedor antigo, só para decifrar durante uma troca de provedor |
+| `NAGARE_REWRAP_INTERVAL` | `10m` | intervalo do loop `webhook-rewrap` (worker `cleanup`), que recifra no provedor e na versão de chave atuais os segredos antigos |
+| `NAGARE_VAULT_ADDRESS`, `NAGARE_VAULT_TOKEN`, `NAGARE_VAULT_TRANSIT_*` | | só leitura dos segredos `vault:v<n>:` gravados antes da porta, até o rewrap movê-los |
+| `NAGARE_SECRET_KEY_FILE`, `NAGARE_SECRET_KEY_VERSION` | | só leitura dos segredos `local:v<n>:` gravados antes da porta, até o rewrap movê-los |
 | `NAGARE_EGRESS_DENY_CIDRS` | | faixas a mais para bloquear (pods e services do cluster) |
 | `NAGARE_EGRESS_ALLOW_CIDRS` | | faixas liberadas, só para teste local |
 | `NAGARE_DISPATCH_CONCURRENCY` | `32` | envios ao mesmo tempo no processo |
@@ -59,4 +61,6 @@ O contrato mora aqui (ADR-0009): `api/openapi/nagare-webhooks.v1.yaml` e `api/er
 
 ## Testes
 
-`make test-integration` sobe Postgres, Redpanda e Vault com testcontainers e um endpoint de cliente falso com TLS. Os testes conferem que cada evento chega uma vez durante e depois de uma queda do endpoint, que a assinatura verifica, que o circuito limita as tentativas, que retry e replay trazem de volta as entregas mortas e que um worker morto no meio do envio reenvia com o mesmo `webhook-id`.
+`make test-integration` sobe Postgres, Redpanda e Vault com testcontainers e um endpoint de cliente falso com TLS. Os testes conferem que cada evento chega uma vez durante e depois de uma queda do endpoint, que a assinatura verifica, que o circuito limita as tentativas, que retry e replay trazem de volta as entregas mortas e que um worker morto no meio do envio reenvia com o mesmo `webhook-id`. Também conferem que o rewrap move um segredo `vault:v1:` para o envelope `kk1.vault.` sem quebrar a assinatura das entregas.
+
+O `go.mod` aponta o `kumi-keys` para `../../libs/kumi-keys/go` com `replace`, até o repositório da lib ser publicado com tag.

@@ -24,11 +24,10 @@ type Config struct {
 	Hashira             hashira.Config
 	Auth                auth.Config
 	AuthRotationBrokers []string `env:"AUTH_ROTATION_BROKERS"`
-	// SecretCipher picks who seals the subscription secrets: vault (Transit) or local (a master key file, for a standalone install).
-	SecretCipher   string `env:"NAGARE_SECRET_CIPHER" envDefault:"vault"`
+	// Vault and LocalKey only read the secrets written before the key port (KEYS_*), until the rewrap moves them.
 	Vault          vault.Config
 	LocalKey       localkey.Config
-	SecretCacheTTL time.Duration `env:"NAGARE_SECRET_CACHE_TTL" envDefault:"5m"`
+	RewrapInterval time.Duration `env:"NAGARE_REWRAP_INTERVAL" envDefault:"10m"`
 	// EgressDenyCIDRs adds ranges to the built-in private and reserved ones; EgressAllowCIDRs opens ranges for local runs.
 	EgressDenyCIDRs     []string        `env:"NAGARE_EGRESS_DENY_CIDRS"`
 	EgressAllowCIDRs    []string        `env:"NAGARE_EGRESS_ALLOW_CIDRS"`
