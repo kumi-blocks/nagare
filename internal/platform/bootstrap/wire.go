@@ -61,11 +61,11 @@ func Run(ctx context.Context, version string) error {
 		return err
 	}
 	defer dbs.close()
-	closeAPI, err := addComponents(a, cfg, tenants, dbs, checker, workers, version)
+	closeComponents, err := addComponents(a, cfg, tenants, dbs, checker, workers, version)
 	if err != nil {
 		return err
 	}
-	defer closeAPI()
+	defer closeComponents()
 	return a.Run(ctx)
 }
 
@@ -100,7 +100,7 @@ func openDatabases(ctx context.Context, a *app.App, cfg Config, needsAPI, needsJ
 
 func (d *databases) openJobs(ctx context.Context, a *app.App, cfg Config) error {
 	if cfg.JobsDatabaseURL == "" {
-		return errors.New("NAGARE_JOBS_DATABASE_URL is required to run the dispatch and cleanup workers")
+		return errors.New("NAGARE_JOBS_DATABASE_URL is required to run the dispatch, cleanup and relay workers")
 	}
 	if cfg.JobsDatabaseURL == cfg.Database.URL {
 		return errors.New("NAGARE_JOBS_DATABASE_URL must use a role of its own, not the one of DATABASE_URL")
@@ -147,7 +147,12 @@ func addComponents(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs
 	if !a.RunMode().RunsWorker() {
 		return closeAPI, nil
 	}
-	return closeAPI, addWorkers(a, cfg, tenants, dbs, cipher, policy, workers, version)
+	closeWorkers, err := addWorkers(a, cfg, tenants, dbs, cipher, policy, workers, version)
+	if err != nil {
+		closeAPI()
+		return func() {}, err
+	}
+	return func() { closeWorkers(); closeAPI() }, nil
 }
 
 func parseWorkerSelection(cfg Config, runsWorker bool) (Workers, error) {
@@ -230,41 +235,58 @@ func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgr
 	return closeLimiter, nil
 }
 
-func addWorkers(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) error {
+func addWorkers(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) (func(), error) {
+	closeWorkers := func() {}
 	if workers.Ingest && len(cfg.KafkaBrokers) == 0 {
-		return errors.New("KAFKA_BROKERS is required to run the ingest worker")
+		return closeWorkers, errors.New("KAFKA_BROKERS is required to run the ingest worker")
 	}
 	if workers.Ingest {
 		ingest, err := NewIngestConsumer(dbs.api, cfg, a.Logger())
 		if err != nil {
-			return err
+			return closeWorkers, err
 		}
 		a.AddWorker(ingest)
 	}
+	loops, err := buildTenantLoops(a, cfg, dbs, cipher, policy, workers, version)
+	if err != nil {
+		return closeWorkers, err
+	}
+	if workers.Relay {
+		producer, err := NewProducer(cfg.KafkaBrokers)
+		if err != nil {
+			return closeWorkers, err
+		}
+		closeWorkers = producer.Close
+		loops = append(loops, NewRelayLoop(dbs.jobs, producer, a.Logger()))
+	}
+	if len(loops) == 0 {
+		return closeWorkers, nil
+	}
+	a.AddWorker(newTenantSupervisor(tenants, loops, cfg.TenantScanInterval, a.Logger()))
+	return closeWorkers, nil
+}
+
+func buildTenantLoops(a *app.App, cfg Config, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) ([]TenantLoop, error) {
 	var loops []TenantLoop
 	if workers.Dispatch {
 		if cfg.DispatchConcurrency <= 0 {
-			return errors.New("NAGARE_DISPATCH_CONCURRENCY must be positive")
+			return nil, errors.New("NAGARE_DISPATCH_CONCURRENCY must be positive")
 		}
 		slots := make(chan struct{}, cfg.DispatchConcurrency)
 		loop, err := NewDispatchLoop(dbs.jobs, cipher, NewSender(policy, cfg), slots, cfg, "kumi-nagare/"+version, a.Logger())
 		if err != nil {
-			return err
+			return nil, err
 		}
 		loops = append(loops, loop)
 	}
 	if workers.Cleanup {
 		loop, err := NewCleanupLoop(dbs.jobs, cfg, a.Logger())
 		if err != nil {
-			return err
+			return nil, err
 		}
 		loops = append(loops, loop, NewRewrapLoop(dbs.jobs, cipher, cfg, a.Logger()))
 	}
-	if len(loops) == 0 {
-		return nil
-	}
-	a.AddWorker(newTenantSupervisor(tenants, loops, cfg.TenantScanInterval, a.Logger()))
-	return nil
+	return loops, nil
 }
 
 func buildVerifier(cfg auth.Config, logger *slog.Logger) (*auth.Verifier, *auth.RemoteKeySet, error) {
