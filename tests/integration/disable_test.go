@@ -40,6 +40,7 @@ func TestAnEndpointThatAnswersGoneIsDisabledAndTheTenantIsNotified(t *testing.T)
 	if got := gone.countRequestsFor(first.id.String()); got != 1 {
 		t.Errorf("the gone endpoint got %d requests, want only the one that answered 410", got)
 	}
+	checkSystemDisableAudited(t, n, tenant, sub.Subscription.ID, "endpoint_gone")
 
 	checkDisabledNotice(t, n, tenant, sub.Subscription.ID, watcher, watching.Subscription.ID)
 

@@ -12,6 +12,7 @@ import (
 type DisableSubscriptionDeps struct {
 	UnitOfWork    domain.UnitOfWork
 	Subscriptions domain.SubscriptionRepository
+	Audit         domain.AuditTrail
 	Ingest        *IngestEvent
 	IDs           *ids.Generator
 	Clock         clock.Clock
@@ -19,7 +20,7 @@ type DisableSubscriptionDeps struct {
 
 // DisableSubscription turns a subscription off and, in the same transaction, adds the
 // nagare.subscription.disabled.v1 notice to the tenant's stream, which delivers it to the other subscriptions
-// (ADR 18).
+// (ADR 18), and records the change in the tenant's audit trail with the system as actor (ADR 23).
 type DisableSubscription struct {
 	deps DisableSubscriptionDeps
 }
@@ -33,7 +34,8 @@ func (uc *DisableSubscription) Execute(ctx context.Context, id ids.UUID, reason 
 	ctx, span := startWebhooksSpan(ctx, "disable_subscription")
 	defer func() { endWebhooksSpan(span, err) }()
 	err = uc.deps.UnitOfWork.RunInTx(ctx, func(ctx context.Context) error {
-		sub, changed, disableErr := uc.deps.Subscriptions.DisableSubscription(ctx, id, reason, uc.deps.Clock.Now())
+		now := uc.deps.Clock.Now()
+		sub, changed, disableErr := uc.deps.Subscriptions.DisableSubscription(ctx, id, reason, now)
 		if disableErr != nil || !changed {
 			return disableErr
 		}
@@ -47,6 +49,9 @@ func (uc *DisableSubscription) Execute(ctx context.Context, id ids.UUID, reason 
 		}
 		if _, ingestErr := uc.deps.Ingest.Execute(ctx, event); ingestErr != nil {
 			return ingestErr
+		}
+		if auditErr := uc.deps.Audit.RecordAudit(ctx, domain.NewSubscriptionDisabledAudit(sub, reason, now)); auditErr != nil {
+			return auditErr
 		}
 		out, disabled = sub, true
 		return nil

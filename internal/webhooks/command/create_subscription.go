@@ -28,6 +28,7 @@ type CreateSubscriptionOutput struct {
 type CreateSubscriptionDeps struct {
 	UnitOfWork       domain.UnitOfWork
 	Subscriptions    domain.SubscriptionRepository
+	Audit            domain.AuditTrail
 	Cipher           domain.SecretCipher
 	Guard            domain.URLGuard
 	Catalog          domain.Catalog
@@ -84,7 +85,10 @@ func (uc *CreateSubscription) Execute(ctx context.Context, in CreateSubscription
 		if count >= uc.deps.MaxSubscriptions {
 			return errs.Newf(domain.ErrSubscriptionLimitReached, "a tenant can have at most %d subscriptions", uc.deps.MaxSubscriptions)
 		}
-		return uc.deps.Subscriptions.InsertSubscription(ctx, sub, domain.EncryptedSecret{Version: 1, Ciphertext: ciphertext, CreatedAt: now})
+		if insertErr := uc.deps.Subscriptions.InsertSubscription(ctx, sub, domain.EncryptedSecret{Version: 1, Ciphertext: ciphertext, CreatedAt: now}); insertErr != nil {
+			return insertErr
+		}
+		return uc.deps.Audit.RecordAudit(ctx, domain.NewSubscriptionAudit(domain.AuditSubscriptionCreated, sub, now))
 	})
 	if err != nil {
 		return out, err

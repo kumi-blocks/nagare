@@ -44,7 +44,7 @@ var (
 	jobsURL        string
 	adminURL       string
 	tenants        *tenanttest.Fixture
-	topics         = []string{"kura.transaction.v1", "kura.hold.v1"}
+	topics         = []string{"kura.transaction.v1", "kura.hold.v1", "kiroku.entry.v1", "kiroku.checkpoint.v1", "nagare.audit.v1"}
 )
 
 func TestMain(m *testing.M) {
