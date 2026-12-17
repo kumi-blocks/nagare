@@ -50,9 +50,11 @@ type Config struct {
 	CircuitBaseDelay    time.Duration   `env:"NAGARE_CIRCUIT_BASE_DELAY" envDefault:"30s"`
 	CircuitMaxDelay     time.Duration   `env:"NAGARE_CIRCUIT_MAX_DELAY" envDefault:"30m"`
 	DeliveryMaxAge      time.Duration   `env:"NAGARE_DELIVERY_MAX_AGE" envDefault:"72h"`
-	Retention           time.Duration   `env:"NAGARE_RETENTION" envDefault:"720h"`
-	CleanupInterval     time.Duration   `env:"NAGARE_CLEANUP_INTERVAL" envDefault:"10m"`
-	MaxSubscriptions    int             `env:"NAGARE_MAX_SUBSCRIPTIONS" envDefault:"20"`
+	// DisableAfter is how long an endpoint fails without a success before its subscription is disabled (ADR 18).
+	DisableAfter     time.Duration `env:"NAGARE_DISABLE_AFTER" envDefault:"120h"`
+	Retention        time.Duration `env:"NAGARE_RETENTION" envDefault:"720h"`
+	CleanupInterval  time.Duration `env:"NAGARE_CLEANUP_INTERVAL" envDefault:"10m"`
+	MaxSubscriptions int           `env:"NAGARE_MAX_SUBSCRIPTIONS" envDefault:"20"`
 	// TenantScanInterval is how often the dispatch looks for tenants provisioned since it started.
 	TenantScanInterval time.Duration `env:"NAGARE_TENANT_SCAN_INTERVAL" envDefault:"5s"`
 	// ProvisionerDatabaseURL is an admin role that creates tenant schemas, used only by the provisioner worker.
@@ -84,6 +86,9 @@ func checkDeliveryConfig(cfg Config) error {
 	if cfg.MaxInFlight < 1 || cfg.DispatchConcurrency < 1 {
 		problems = append(problems, fmt.Errorf("NAGARE_MAX_IN_FLIGHT %d and NAGARE_DISPATCH_CONCURRENCY %d, want at least 1",
 			cfg.MaxInFlight, cfg.DispatchConcurrency))
+	}
+	if cfg.DisableAfter < 0 {
+		problems = append(problems, fmt.Errorf("NAGARE_DISABLE_AFTER is %v, want a positive duration", cfg.DisableAfter))
 	}
 	if cfg.SendTimeout <= 0 || cfg.Lease <= cfg.SendTimeout {
 		problems = append(problems, fmt.Errorf("NAGARE_LEASE %v must be longer than NAGARE_SEND_TIMEOUT %v, or a delivery is sent twice at once",

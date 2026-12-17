@@ -22,6 +22,8 @@ type SubscriptionRepository interface {
 	ReadActiveSecret(ctx context.Context, subscriptionID ids.UUID) (EncryptedSecret, error)
 	SaveRotation(ctx context.Context, subscriptionID ids.UUID, rotation SecretRotation) error
 	ListReceivers(ctx context.Context, eventTime time.Time) ([]Subscription, error)
+	// DisableSubscription turns an active or paused subscription off; it is false when it already was.
+	DisableSubscription(ctx context.Context, id ids.UUID, reason DisabledReason, now time.Time) (Subscription, bool, error)
 }
 
 type SubscriptionReader interface {
@@ -72,12 +74,27 @@ type DeliveryRepository interface {
 	// longer pending (the subscription was deleted).
 	RecordAttempt(ctx context.Context, result AttemptResult) (bool, error)
 	MarkEndpointHealthy(ctx context.Context, subscriptionID ids.UUID) error
-	CountEndpointFailure(ctx context.Context, subscriptionID ids.UUID) (int, error)
+	// CountEndpointFailure adds a failure to the streak of the subscription; a silence longer than gap since the
+	// previous failure starts a new streak.
+	CountEndpointFailure(ctx context.Context, subscriptionID ids.UUID, now time.Time, gap time.Duration) (EndpointFailure, error)
 	BlockEndpoint(ctx context.Context, subscriptionID ids.UUID, until time.Time) error
 	ExpireDeliveries(ctx context.Context, now time.Time) (int, error)
 	RequeueDelivery(ctx context.Context, subscriptionID, deliveryID ids.UUID, now, expiresAt time.Time) (Delivery, error)
 	RequeueDeadDeliveries(ctx context.Context, req ReplayRequest) (int, error)
 	PurgeBefore(ctx context.Context, cutoff time.Time) (int, error)
+	ListRecoverableEvents(ctx context.Context, q RecoverQuery) ([]Event, error)
+	// RequeueEventDeliveries creates the deliveries that do not exist and sends again the ones that are not
+	// pending, with a fresh attempt count and expiry; it returns how many it changed.
+	RequeueEventDeliveries(ctx context.Context, deliveries []Delivery) (int, error)
+	// RedeliverEvent is RequeueEventDeliveries for one delivery that also moves a pending one to now; a delivery
+	// being sent is ErrDeliveryNotRetryable.
+	RedeliverEvent(ctx context.Context, delivery Delivery, now time.Time) (Delivery, error)
+	CloseCircuit(ctx context.Context, subscriptionID ids.UUID) error
+}
+
+type EventReader interface {
+	ReadEventStream(ctx context.Context, q StreamQuery) (StreamPage, error)
+	GetEvent(ctx context.Context, id ids.UUID, cutoff time.Time) (Event, error)
 }
 
 type DeliveryFilter struct {

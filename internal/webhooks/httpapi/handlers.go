@@ -3,11 +3,13 @@ package httpapi
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kumi-blocks/libs/kumi-core/go/errs"
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 	"github.com/kumi-blocks/libs/kumi-core/go/page"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 
 	"github.com/kumi-blocks/nagare/internal/webhooks/command"
 	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
@@ -116,6 +118,43 @@ type replayInput struct {
 
 type replayResultOutput struct {
 	Body ReplayResult
+}
+
+type EventPath struct {
+	EventID string `path:"event_id" format:"uuid" doc:"Event id"`
+}
+
+type listEventsInput struct {
+	Cursor string   `query:"cursor" doc:"next_cursor of the previous read, with the same types. Absent: start at the oldest retained event."`
+	Types  []string `query:"types" maxItems:"50" doc:"Only these event types or prefixes ending in .*, comma separated."`
+	Limit  int32    `query:"limit" minimum:"1" maximum:"500" default:"100" doc:"Events per page"`
+	Wait   int32    `query:"wait" minimum:"0" maximum:"20" default:"0" doc:"Seconds to hold an empty read open until an event arrives"`
+}
+
+type eventPageOutput struct {
+	Body EventPage
+}
+
+type getEventInput struct {
+	EventPath
+}
+
+type streamEventOutput struct {
+	Body StreamEvent
+}
+
+type recoverInput struct {
+	SubscriptionPath
+	Body RecoverRequest
+}
+
+type recoverResultOutput struct {
+	Body RecoverResult
+}
+
+type redeliverInput struct {
+	EventPath
+	Body RedeliverRequest
 }
 
 func (h *WebhookRoutes) listEventTypes(_ context.Context, _ *listEventTypesInput) (*eventTypesOutput, error) {
@@ -308,4 +347,121 @@ func parseID(raw string) (ids.UUID, error) {
 func newInvalidField(field, message string) error {
 	return errs.New(errs.ValidationFailed, "the request has invalid fields").
 		WithFields(errs.FieldError{Field: field, Code: errs.InvalidField.Code, Message: message})
+}
+
+func (h *WebhookRoutes) listEvents(ctx context.Context, in *listEventsInput) (*eventPageOutput, error) {
+	var types domain.Filters
+	if len(in.Types) > 0 {
+		parsed, err := domain.ParseFilters(in.Types)
+		if err != nil {
+			return nil, err
+		}
+		types = parsed
+	}
+	filterHash, err := hashStreamFilters(ctx, types)
+	if err != nil {
+		return nil, err
+	}
+	read := query.ReadEventStreamInput{Types: types, Limit: int(in.Limit), Wait: time.Duration(in.Wait) * time.Second}
+	cursorID := ids.Nil
+	if in.Cursor != "" {
+		cursor, decodeErr := decodeStreamCursor(in.Cursor, filterHash)
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		read.AfterSeq, read.HasCursor, cursorID = cursor.seq, true, cursor.id
+	}
+	out, err := h.useCases.ReadEventStream.Execute(ctx, read)
+	if err != nil {
+		return nil, err
+	}
+	body := EventPage{Data: make([]StreamEvent, 0, len(out.Events)), HasMore: out.HasMore}
+	for _, e := range out.Events {
+		event, convertErr := toStreamEvent(e)
+		if convertErr != nil {
+			return nil, convertErr
+		}
+		body.Data = append(body.Data, event)
+		cursorID = e.ID
+	}
+	body.NextCursor = page.EncodeCursor(page.Cursor{Key: strconv.FormatInt(out.NextSeq, 10), ID: cursorID}, filterHash)
+	return &eventPageOutput{Body: body}, nil
+}
+
+func (h *WebhookRoutes) getEvent(ctx context.Context, in *getEventInput) (*streamEventOutput, error) {
+	id, err := parseID(in.EventID)
+	if err != nil {
+		return nil, err
+	}
+	found, err := h.useCases.GetEvent.Execute(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	event, err := toStreamEvent(found)
+	if err != nil {
+		return nil, err
+	}
+	return &streamEventOutput{Body: event}, nil
+}
+
+func (h *WebhookRoutes) recoverEvents(ctx context.Context, in *recoverInput) (*recoverResultOutput, error) {
+	id, err := parseID(in.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	until := time.Now()
+	if in.Body.Until != nil {
+		until = *in.Body.Until
+	}
+	if !in.Body.Since.Before(until) {
+		return nil, newInvalidField("body.until", "must be after since")
+	}
+	out, err := h.useCases.RecoverEvents.Execute(ctx, command.RecoverEventsInput{SubscriptionID: id, Since: in.Body.Since, Until: until})
+	if err != nil {
+		return nil, err
+	}
+	return &recoverResultOutput{Body: RecoverResult{Recovered: toInt32(out.Recovered), HasMore: out.HasMore, NextSince: toOptionalTimestamp(out.NextSince)}}, nil
+}
+
+func (h *WebhookRoutes) redeliverEvent(ctx context.Context, in *redeliverInput) (*deliveryOutput, error) {
+	eventID, err := parseID(in.EventID)
+	if err != nil {
+		return nil, err
+	}
+	subscriptionID, err := ids.Parse(in.Body.SubscriptionID)
+	if err != nil {
+		return nil, newInvalidField("body.subscription_id", "must be a subscription id")
+	}
+	delivery, err := h.useCases.RedeliverEvent.Execute(ctx, command.RedeliverEventInput{EventID: eventID, SubscriptionID: subscriptionID})
+	if err != nil {
+		return nil, err
+	}
+	return &deliveryOutput{Body: toDelivery(delivery)}, nil
+}
+
+type streamCursor struct {
+	seq int64
+	id  ids.UUID
+}
+
+// hashStreamFilters binds a cursor to the types read and to the tenant of the token, so a cursor of another
+// tenant or of other types is KUMI-0011.
+func hashStreamFilters(ctx context.Context, types domain.Filters) (string, error) {
+	tenant, err := tenancy.Require(ctx)
+	if err != nil {
+		return "", err
+	}
+	return page.HashFilters(page.Filters{"types": strings.Join(types.ToStrings(), ","), "tenant": tenant.ID.String()}), nil
+}
+
+func decodeStreamCursor(raw, filterHash string) (streamCursor, error) {
+	cursor, err := page.DecodeCursor(raw, filterHash)
+	if err != nil {
+		return streamCursor{}, err
+	}
+	seq, err := strconv.ParseInt(cursor.Key, 10, 64)
+	if err != nil || seq < 0 {
+		return streamCursor{}, errs.New(errs.InvalidCursor, "the cursor is not valid for this request")
+	}
+	return streamCursor{seq: seq, id: cursor.ID}, nil
 }

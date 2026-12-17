@@ -73,7 +73,8 @@ func setUp(ctx context.Context, teardown *testkit.Teardown) error {
 	if err = errors.Join(err, brokerErr, vaultErr); err != nil {
 		return err
 	}
-	if tenants, err = tenanttest.NewShared("tenant_a", "tenant_b", "tenant_c", "tenant_d", "tenant_e", "tenant_f"); err != nil {
+	if tenants, err = tenanttest.NewShared("tenant_a", "tenant_b", "tenant_c", "tenant_d", "tenant_e", "tenant_f",
+		"tenant_g", "tenant_h", "tenant_i", "tenant_j", "tenant_k"); err != nil {
 		return err
 	}
 	db, err := postgresServer.CreateDatabase(ctx, "nagare")

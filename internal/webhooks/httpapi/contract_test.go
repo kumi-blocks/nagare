@@ -54,13 +54,17 @@ func TestRoutePolicyComesFromTheGeneratedSpec(t *testing.T) {
 	want := []string{
 		"DELETE /nagare/v1/subscriptions/{subscription_id}",
 		"GET /nagare/v1/event-types",
+		"GET /nagare/v1/events",
+		"GET /nagare/v1/events/{event_id}",
 		"GET /nagare/v1/subscriptions",
 		"GET /nagare/v1/subscriptions/{subscription_id}",
 		"GET /nagare/v1/subscriptions/{subscription_id}/deliveries",
 		"GET /nagare/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}",
 		"PATCH /nagare/v1/subscriptions/{subscription_id}",
+		"POST /nagare/v1/events/{event_id}/redeliver",
 		"POST /nagare/v1/subscriptions",
 		"POST /nagare/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/retry",
+		"POST /nagare/v1/subscriptions/{subscription_id}/recover",
 		"POST /nagare/v1/subscriptions/{subscription_id}/replays",
 		"POST /nagare/v1/subscriptions/{subscription_id}/secret/rotate",
 	}
@@ -71,7 +75,7 @@ func TestRoutePolicyComesFromTheGeneratedSpec(t *testing.T) {
 	}
 	permissions := policy.ListPermissions()
 	slices.Sort(permissions)
-	wantPermissions := []auth.Permission{"nagare:deliveries:read", "nagare:deliveries:write", "nagare:subscriptions:read", "nagare:subscriptions:write"}
+	wantPermissions := []auth.Permission{"nagare:deliveries:read", "nagare:deliveries:write", "nagare:events:read", "nagare:subscriptions:read", "nagare:subscriptions:write"}
 	if !slices.Equal(slices.Compact(permissions), wantPermissions) {
 		t.Errorf("permissions = %v", permissions)
 	}

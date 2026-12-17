@@ -9,8 +9,9 @@ import (
 type SubscriptionStatus string
 
 const (
-	SubscriptionActive SubscriptionStatus = "active"
-	SubscriptionPaused SubscriptionStatus = "paused"
+	SubscriptionActive   SubscriptionStatus = "active"
+	SubscriptionPaused   SubscriptionStatus = "paused"
+	SubscriptionDisabled SubscriptionStatus = "disabled"
 
 	MaxDescriptionLength = 255
 )
@@ -24,6 +25,9 @@ type Subscription struct {
 	Version     int64
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	// DisabledAt and DisabledReason are set while Nagare keeps the subscription disabled (ADR 18).
+	DisabledAt     *time.Time
+	DisabledReason DisabledReason
 }
 
 func NewSubscription(id ids.UUID, url string, filters Filters, description string, now time.Time) Subscription {
@@ -62,6 +66,9 @@ func (s Subscription) ApplyChange(change SubscriptionChange, now time.Time) (Sub
 	if change.Status != nil {
 		next.Status = *change.Status
 	}
+	if next.Status != SubscriptionDisabled {
+		next.DisabledAt, next.DisabledReason = nil, ""
+	}
 	if next.URL == s.URL && equalFilters(next.EventTypes, s.EventTypes) && next.Description == s.Description && next.Status == s.Status {
 		return s, false
 	}
@@ -70,10 +77,15 @@ func (s Subscription) ApplyChange(change SubscriptionChange, now time.Time) (Sub
 	return next, true
 }
 
+func (s Subscription) IsDisabled() bool {
+	return s.Status == SubscriptionDisabled
+}
+
 // Receives says whether an event of this type and time creates a delivery: the subscription matches the
-// type and existed when the event happened, so re-reading old events never backfills a new subscription.
+// type, existed when the event happened and is not disabled, so re-reading old events never backfills a new
+// subscription and a disabled one gets its events back only through recover.
 func (s Subscription) Receives(eventType string, eventTime time.Time) bool {
-	return s.EventTypes.Match(eventType) && !eventTime.Before(s.CreatedAt)
+	return !s.IsDisabled() && s.EventTypes.Match(eventType) && !eventTime.Before(s.CreatedAt)
 }
 
 func equalFilters(a, b Filters) bool {

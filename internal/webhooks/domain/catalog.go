@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"slices"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -11,10 +12,24 @@ import (
 //go:embed catalog.yaml
 var catalogYAML []byte
 
+const OriginNagare = "nagare"
+
 type EventType struct {
 	Type        string `yaml:"type"`
 	Topic       string `yaml:"topic"`
+	Origin      string `yaml:"origin"`
 	Description string `yaml:"description"`
+}
+
+// IsValid says whether the entry names a type and either the topic Nagare consumes it from or that Nagare emits it.
+func (t EventType) IsValid() bool {
+	if !typePattern.MatchString(t.Type) {
+		return false
+	}
+	if t.Origin == OriginNagare {
+		return t.Topic == "" && strings.HasPrefix(t.Type, OriginNagare+".")
+	}
+	return t.Origin == "" && t.Topic != ""
 }
 
 // Catalog is the list of event types a subscription can receive; only these are consumed and delivered.
@@ -35,7 +50,7 @@ func LoadCatalog() (Catalog, error) {
 func NewCatalog(types []EventType) (Catalog, error) {
 	seen := map[string]bool{}
 	for _, t := range types {
-		if !typePattern.MatchString(t.Type) || t.Topic == "" {
+		if !t.IsValid() {
 			return Catalog{}, fmt.Errorf("webhooks: invalid catalog entry %q", t.Type)
 		}
 		if seen[t.Type] {
@@ -53,7 +68,9 @@ func (c Catalog) ListTypes() []EventType {
 func (c Catalog) ListTopics() []string {
 	topics := make([]string, 0, len(c.types))
 	for _, t := range c.types {
-		topics = append(topics, t.Topic)
+		if t.Topic != "" {
+			topics = append(topics, t.Topic)
+		}
 	}
 	slices.Sort(topics)
 	return slices.Compact(topics)

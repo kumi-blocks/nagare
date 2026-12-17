@@ -55,6 +55,19 @@ const apiDescription = "Webhook subscriptions of Nagare, the Kumi streaming hub:
 	"up to 4 h. After 5 failures in a row the subscription is probed with one delivery at a time and the others wait without " +
 	"using attempts. A delivery that has not succeeded 72 h after it was created becomes `dead`. Dead deliveries are listed " +
 	"with `status=dead` and sent again with `retry` or `replays`.\n\n" +
+	"## Reading events, recover and redeliver\n" +
+	"Every event of the tenant is kept for 30 days and read in arrival order with `GET /nagare/v1/events`, a webhook " +
+	"or not. Keep `next_cursor` and send it as `cursor` on the next read: it is returned on every page, also an empty " +
+	"one, and nothing is stored on the server, so several readers do not interfere. A cursor older than the retention is " +
+	"`410` `NAGARE-0005`; read again without a cursor to start at the oldest retained event. `wait` holds an empty read " +
+	"open up to 20 s until an event arrives.\n\n" +
+	"`recover` sends again to a subscription every retained event of a period it receives, delivered or not; `redeliver` " +
+	"sends one event. Both keep the `webhook-id`, so the endpoint's deduplication absorbs what it already processed.\n\n" +
+	"## Automatic disable\n" +
+	"A subscription whose endpoint answers `410 Gone`, or fails without a success for 5 days, becomes `disabled`: it " +
+	"stops receiving deliveries, and `nagare.subscription.disabled.v1` is added to the event stream and delivered to the " +
+	"tenant's other subscriptions that match it. Events keep being stored. Set `status` back to `active` and call " +
+	"`recover` from when the endpoint stopped, within the 30 days.\n\n" +
 	"## Secrets\n" +
 	"The secret is returned once, when the subscription is created and when it is rotated. A rotation keeps the previous " +
 	"secret signing alongside the new one for `overlap_seconds`.\n\n" +
@@ -79,6 +92,10 @@ type UseCases struct {
 	GetDelivery          *query.GetDelivery
 	RetryDelivery        *command.RetryDelivery
 	ReplayDeadDeliveries *command.ReplayDeadDeliveries
+	ReadEventStream      *query.ReadEventStream
+	GetEvent             *query.GetEvent
+	RecoverEvents        *command.RecoverEvents
+	RedeliverEvent       *command.RedeliverEvent
 }
 
 type WebhookRoutes struct {
@@ -106,6 +123,7 @@ func NewConfig() huma.Config {
 		{Name: "event-types", Description: "The event types a subscription can receive."},
 		{Name: "subscriptions", Description: "Endpoints subscribed to event types."},
 		{Name: "deliveries", Description: "Each event sent to a subscription, its attempts, retry and replay."},
+		{Name: "events", Description: "The tenant's events of the last 30 days, read by cursor, recovered and redelivered."},
 	}
 	config.DocsPath = ""
 	config.OpenAPIPath = ""
@@ -153,7 +171,8 @@ func (h *WebhookRoutes) Register(api huma.API) {
 	register(api, h, defineQuery("getSubscription", "/subscriptions/{subscription_id}", "Get a subscription", "subscriptions", scopeSubscriptionsRead, errs.NotFound), h.getSubscription)
 	register(api, h, defineCommand(http.MethodPatch, "updateSubscription", "/subscriptions/{subscription_id}", "Change the endpoint, the filters, the description or pause the subscription", "subscriptions", scopeSubscriptionsWrite,
 		"Only the fields sent change. `status: paused` stops sending; new deliveries keep being created and wait, and still "+
-			"become `dead` 72 h after they were created.",
+			"become `dead` 72 h after they were created. `status: active` on a `disabled` subscription turns it back on with a "+
+			"fresh failure count; call `recover` for what it missed.",
 		http.StatusOK, errs.NotFound, errcodes.InvalidWebhookURL, errcodes.UnknownEventType), h.updateSubscription)
 	register(api, h, defineCommand(http.MethodDelete, "deleteSubscription", "/subscriptions/{subscription_id}", "Delete a subscription and its pending deliveries", "subscriptions", scopeSubscriptionsWrite,
 		"", http.StatusNoContent, errs.NotFound), h.deleteSubscription)
@@ -171,6 +190,21 @@ func (h *WebhookRoutes) Register(api huma.API) {
 		"Every `dead` delivery of the subscription whose event happened in `[since, until)` goes back to `pending`, up to 10 000 "+
 			"per call. Call again while `replayed` is 10 000.",
 		http.StatusAccepted, errs.NotFound), h.replayDeadDeliveries)
+	register(api, h, defineCommand(http.MethodPost, "recoverEvents", "/subscriptions/{subscription_id}/recover", "Send again every event of a period the subscription receives", "deliveries", scopeDeliveriesWrite,
+		"Every retained event whose `time` is in `[since, until)`, that the subscription receives and that happened after it "+
+			"was created, is sent again, delivered or not, with the same `webhook-id`. A missing delivery is created; a `delivered` "+
+			"or `dead` one goes back to `pending` with its attempts and expiry reset; a `pending` one is left as it is, so calling "+
+			"again is safe. Up to 10 000 events per call: while `has_more`, call again with `since` = `next_since`. A disabled "+
+			"subscription is `409` `NAGARE-0006`: set it `active` first.",
+		http.StatusAccepted, errs.NotFound, errcodes.SubscriptionDisabled), h.recoverEvents)
+	register(api, h, defineQuery("listEvents", "/events", "Read the events of the tenant after a cursor", "events", scopeEventsRead, errs.InvalidCursor, errcodes.CursorExpired), h.listEvents)
+	register(api, h, defineQuery("getEvent", "/events/{event_id}", "Get a retained event", "events", scopeEventsRead, errs.NotFound), h.getEvent)
+	register(api, h, defineCommand(http.MethodPost, "redeliverEvent", "/events/{event_id}/redeliver", "Send one event again to a subscription", "events", scopeDeliveriesWrite,
+		"Creates the delivery of a retained event, or sends the existing one again with the same `webhook-id`: a `delivered` or "+
+			"`dead` one goes back to `pending` with its attempts and expiry reset, a `pending` one is moved to now. The "+
+			"subscription must receive the event type (`422` `NAGARE-0007`) and not be disabled (`409` `NAGARE-0006`); a delivery "+
+			"being sent at this moment is `409` `NAGARE-0004`.",
+		http.StatusAccepted, errs.NotFound, errcodes.SubscriptionDisabled, errcodes.EventTypeNotSubscribed, errcodes.DeliveryNotRetryable), h.redeliverEvent)
 }
 
 const (
@@ -178,6 +212,7 @@ const (
 	scopeSubscriptionsWrite = "nagare:subscriptions:write"
 	scopeDeliveriesRead     = "nagare:deliveries:read"
 	scopeDeliveriesWrite    = "nagare:deliveries:write"
+	scopeEventsRead         = "nagare:events:read"
 )
 
 func defineQuery(id, path, summary, tag, scope string, declared ...errs.Definition) huma.Operation {

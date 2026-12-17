@@ -1,4 +1,5 @@
-# Event types a subscription can receive (ADR-0020). A type missing here is never consumed or delivered.
+# Event types a subscription can receive (ADR-0020). A type missing here is never consumed or delivered. A type with
+# origin nagare is emitted by Nagare itself and has no topic (ADR 18).
 types:
   - type: kura.transaction.created.v1
     topic: kura.transaction.v1
@@ -18,3 +19,6 @@ types:
   - type: kura.hold.expired.v1
     topic: kura.hold.v1
     description: A hold expired and released its funds. `data` is the hold, with `cancel_reason` `expired`.
+  - type: nagare.subscription.disabled.v1
+    origin: nagare
+    description: Nagare disabled a subscription after a 410 Gone or 5 days of failures. `data` is the subscription, with `disabled_reason`.
