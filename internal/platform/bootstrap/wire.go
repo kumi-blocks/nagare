@@ -28,7 +28,7 @@ import (
 
 const (
 	serviceName = "platform-nagare"
-	eventSource = "kumi/platform-nagare"
+	eventSource = "/nagare"
 )
 
 func Run(ctx context.Context, version string) error {

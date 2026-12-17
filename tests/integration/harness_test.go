@@ -48,10 +48,10 @@ const (
 	dispatchTick     = 50 * time.Millisecond
 	lease            = 3 * time.Second
 	sendTimeout      = 2 * time.Second
-	kuraSource       = "kumi/core-kura"
+	kuraSource       = "/kura"
 )
 
-var allScopes = []string{"webhooks:subscriptions:read", "webhooks:subscriptions:write", "webhooks:deliveries:read", "webhooks:deliveries:write"}
+var allScopes = []string{"nagare:subscriptions:read", "nagare:subscriptions:write", "nagare:deliveries:read", "nagare:deliveries:write"}
 
 type nagare struct {
 	t      *testing.T
@@ -232,7 +232,7 @@ func (n *nagare) callJSON(tenant tenancy.Tenant, method, path string, body any, 
 func (n *nagare) subscribe(tenant tenancy.Tenant, ep *endpoint, eventTypes ...string) webhooksrest.SubscriptionWithSecret {
 	n.t.Helper()
 	var created webhooksrest.SubscriptionWithSecret
-	n.callJSON(tenant, http.MethodPost, "/v1/subscriptions", map[string]any{"url": ep.server.URL + "/hooks", "event_types": eventTypes}, http.StatusCreated, &created)
+	n.callJSON(tenant, http.MethodPost, "/nagare/v1/subscriptions", map[string]any{"url": ep.server.URL + "/hooks", "event_types": eventTypes}, http.StatusCreated, &created)
 	secret, err := domain.ParseSecret(created.Secret)
 	if err != nil {
 		n.t.Fatal(err)
@@ -243,7 +243,7 @@ func (n *nagare) subscribe(tenant tenancy.Tenant, ep *endpoint, eventTypes ...st
 
 func (n *nagare) listDeliveries(tenant tenancy.Tenant, subscriptionID webhooksrest.Id, status string) []webhooksrest.Delivery {
 	n.t.Helper()
-	path := "/v1/subscriptions/" + subscriptionID.String() + "/deliveries?limit=100"
+	path := "/nagare/v1/subscriptions/" + subscriptionID.String() + "/deliveries?limit=100"
 	if status != "" {
 		path += "&status=" + status
 	}

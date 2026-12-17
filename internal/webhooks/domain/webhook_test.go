@@ -10,7 +10,7 @@ import (
 
 func TestBuildWebhookRequestSendsAStructuredCloudEvent(t *testing.T) {
 	id := ids.NewV7()
-	event := Event{ID: id, Type: "kura.hold.expired.v1", Source: "kumi/core-kura", Subject: "hold/1", Time: start, Data: []byte(`{"cancel_reason":"expired"}`)}
+	event := Event{ID: id, Type: "kura.hold.expired.v1", Source: "/kura", Subject: "hold/1", Time: start, Data: []byte(`{"cancel_reason":"expired"}`)}
 	body, err := EncodeWebhookBody(event)
 	if err != nil {
 		t.Fatal(err)
@@ -19,7 +19,7 @@ func TestBuildWebhookRequestSendsAStructuredCloudEvent(t *testing.T) {
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"specversion": "1.0", "id": id.String(), "type": "kura.hold.expired.v1", "source": "kumi/core-kura", "time": "2026-12-01T10:00:00.000Z"}
+	want := map[string]any{"specversion": "1.0", "id": id.String(), "type": "kura.hold.expired.v1", "source": "/kura", "time": "2026-12-01T10:00:00.000Z"}
 	for key, value := range want {
 		if decoded[key] != value {
 			t.Errorf("%s = %v, want %v", key, decoded[key], value)
