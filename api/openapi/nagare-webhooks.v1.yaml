@@ -14,7 +14,7 @@ info:
     the body or a header. The scope of each operation is in its `security` requirement (`bearerAuth`).
 
     ## Event types
-    `GET /v1/event-types` lists the types a subscription can receive. A filter in `event_types` is a
+    `GET /nagare/v1/event-types` lists the types a subscription can receive. A filter in `event_types` is a
     type (`kura.transaction.created.v1`) or a prefix ending in `.*` at a segment boundary
     (`kura.transaction.*`, `kura.*`). A filter that matches no listed type is `422` `NAGARE-0002`.
     A subscription receives only events that happened after it was created.
@@ -61,12 +61,12 @@ tags:
   - name: deliveries
 
 paths:
-  /v1/event-types:
+  /nagare/v1/event-types:
     get:
       tags: [event-types]
       operationId: listEventTypes
       summary: List the event types a subscription can receive
-      security: [{bearerAuth: ["webhooks:subscriptions:read"]}]
+      security: [{bearerAuth: ["nagare:subscriptions:read"]}]
       x-kumi-error-codes: [KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
       responses:
         "200":
@@ -80,7 +80,7 @@ paths:
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
-  /v1/subscriptions:
+  /nagare/v1/subscriptions:
     post:
       tags: [subscriptions]
       operationId: createSubscription
@@ -89,7 +89,7 @@ paths:
         Answers the secret once. There is no `Idempotency-Key`: replaying the answer would mean
         storing the secret in clear. A retry after a lost answer creates a second subscription;
         delete the one you did not keep.
-      security: [{bearerAuth: ["webhooks:subscriptions:write"]}]
+      security: [{bearerAuth: ["nagare:subscriptions:write"]}]
       x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015, NAGARE-0001, NAGARE-0002, NAGARE-0003]
       requestBody:
         required: true
@@ -118,7 +118,7 @@ paths:
       tags: [subscriptions]
       operationId: listSubscriptions
       summary: List subscriptions
-      security: [{bearerAuth: ["webhooks:subscriptions:read"]}]
+      security: [{bearerAuth: ["nagare:subscriptions:read"]}]
       x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0011, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
       parameters:
         - $ref: "#/components/parameters/Limit"
@@ -136,14 +136,14 @@ paths:
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
-  /v1/subscriptions/{subscription_id}:
+  /nagare/v1/subscriptions/{subscription_id}:
     parameters:
       - $ref: "#/components/parameters/SubscriptionId"
     get:
       tags: [subscriptions]
       operationId: getSubscription
       summary: Get a subscription
-      security: [{bearerAuth: ["webhooks:subscriptions:read"]}]
+      security: [{bearerAuth: ["nagare:subscriptions:read"]}]
       x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
       responses:
         "200":
@@ -165,7 +165,7 @@ paths:
       description: |
         Only the fields sent change. `status: paused` stops sending; new deliveries keep being created
         and wait, and still become `dead` 72 h after they were created.
-      security: [{bearerAuth: ["webhooks:subscriptions:write"]}]
+      security: [{bearerAuth: ["nagare:subscriptions:write"]}]
       x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015, NAGARE-0001, NAGARE-0002]
       requestBody:
         required: true
@@ -193,7 +193,7 @@ paths:
       tags: [subscriptions]
       operationId: deleteSubscription
       summary: Delete a subscription and its pending deliveries
-      security: [{bearerAuth: ["webhooks:subscriptions:write"]}]
+      security: [{bearerAuth: ["nagare:subscriptions:write"]}]
       x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
       responses:
         "204":
@@ -206,7 +206,7 @@ paths:
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
-  /v1/subscriptions/{subscription_id}/secret/rotate:
+  /nagare/v1/subscriptions/{subscription_id}/secret/rotate:
     parameters:
       - $ref: "#/components/parameters/SubscriptionId"
     post:
@@ -217,7 +217,7 @@ paths:
         The new secret signs from now on. The previous one keeps signing alongside it until
         `previous_secret_expires_at`, so the endpoint can switch without rejecting deliveries.
         Rotating again drops any older secret at once.
-      security: [{bearerAuth: ["webhooks:subscriptions:write"]}]
+      security: [{bearerAuth: ["nagare:subscriptions:write"]}]
       x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
       requestBody:
         content:
@@ -239,14 +239,14 @@ paths:
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
-  /v1/subscriptions/{subscription_id}/deliveries:
+  /nagare/v1/subscriptions/{subscription_id}/deliveries:
     parameters:
       - $ref: "#/components/parameters/SubscriptionId"
     get:
       tags: [deliveries]
       operationId: listDeliveries
       summary: List the deliveries of a subscription
-      security: [{bearerAuth: ["webhooks:deliveries:read"]}]
+      security: [{bearerAuth: ["nagare:deliveries:read"]}]
       x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0011, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
       parameters:
         - $ref: "#/components/parameters/DeliveryStatusFilter"
@@ -266,7 +266,7 @@ paths:
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
-  /v1/subscriptions/{subscription_id}/deliveries/{delivery_id}:
+  /nagare/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}:
     parameters:
       - $ref: "#/components/parameters/SubscriptionId"
       - $ref: "#/components/parameters/DeliveryId"
@@ -274,7 +274,7 @@ paths:
       tags: [deliveries]
       operationId: getDelivery
       summary: Get a delivery with its attempts
-      security: [{bearerAuth: ["webhooks:deliveries:read"]}]
+      security: [{bearerAuth: ["nagare:deliveries:read"]}]
       x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
       responses:
         "200":
@@ -290,7 +290,7 @@ paths:
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
-  /v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/retry:
+  /nagare/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/retry:
     parameters:
       - $ref: "#/components/parameters/SubscriptionId"
       - $ref: "#/components/parameters/DeliveryId"
@@ -302,7 +302,7 @@ paths:
         A `dead` delivery goes back to `pending` with its attempts and expiry reset. A `pending` one is moved to now and
         keeps its attempts, expiry and the subscription's circuit. A delivered one, or one being sent at this moment,
         is `409` `NAGARE-0004`.
-      security: [{bearerAuth: ["webhooks:deliveries:write"]}]
+      security: [{bearerAuth: ["nagare:deliveries:write"]}]
       x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015, NAGARE-0004]
       responses:
         "202":
@@ -319,7 +319,7 @@ paths:
         "500": {$ref: "#/components/responses/InternalError"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
-  /v1/subscriptions/{subscription_id}/replays:
+  /nagare/v1/subscriptions/{subscription_id}/replays:
     parameters:
       - $ref: "#/components/parameters/SubscriptionId"
     post:
@@ -329,7 +329,7 @@ paths:
       description: |
         Every `dead` delivery of the subscription whose event happened in `[since, until)` goes back to
         `pending`, up to 10 000 per call. Call again while `replayed` is 10 000.
-      security: [{bearerAuth: ["webhooks:deliveries:write"]}]
+      security: [{bearerAuth: ["nagare:deliveries:write"]}]
       x-kumi-error-codes: [KUMI-0001, KUMI-0002, KUMI-0003, KUMI-0004, KUMI-0005, KUMI-0012, KUMI-0013, KUMI-0014, KUMI-0015]
       requestBody:
         required: true
@@ -650,7 +650,7 @@ components:
       properties:
         specversion: {type: string, const: "1.0"}
         id: {$ref: "#/components/schemas/Id"}
-        source: {type: string, examples: [kumi/core-kura]}
+        source: {type: string, examples: [/kura]}
         type: {type: string, examples: [kura.transaction.created.v1]}
         subject: {type: string, description: Id of the resource that changed.}
         time: {type: string, format: date-time}

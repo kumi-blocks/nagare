@@ -71,7 +71,7 @@ func TestEveryEventArrivesOnceThroughAnOutage(t *testing.T) {
 		t.Fatalf("delivered deliveries = %d, want %d", len(delivered), len(events))
 	}
 	var detail webhooksrest.DeliveryDetail
-	n.callJSON(tenant, http.MethodGet, "/v1/subscriptions/"+sub.Subscription.Id.String()+"/deliveries/"+delivered[0].Id.String(), nil, http.StatusOK, &detail)
+	n.callJSON(tenant, http.MethodGet, "/nagare/v1/subscriptions/"+sub.Subscription.Id.String()+"/deliveries/"+delivered[0].Id.String(), nil, http.StatusOK, &detail)
 	checkAttemptHistory(t, detail)
 }
 
@@ -143,7 +143,7 @@ func TestDeadDeliveriesComeBackWithRetryAndReplay(t *testing.T) {
 
 	dead := n.listDeliveries(tenant, sub.Subscription.Id, "dead")
 	first := dead[0]
-	retryPath := "/v1/subscriptions/" + sub.Subscription.Id.String() + "/deliveries/" + first.Id.String() + "/retry"
+	retryPath := "/nagare/v1/subscriptions/" + sub.Subscription.Id.String() + "/deliveries/" + first.Id.String() + "/retry"
 	n.callJSON(tenant, http.MethodPost, retryPath, nil, http.StatusAccepted, nil)
 	waitFor(t, "the retried delivery", 20*time.Second, func() bool { return ep.countAccepted(first.EventId.String()) == 1 })
 	again := n.call(tenant, http.MethodPost, retryPath, nil)
@@ -152,7 +152,7 @@ func TestDeadDeliveriesComeBackWithRetryAndReplay(t *testing.T) {
 	}
 
 	var replay webhooksrest.ReplayResult
-	n.callJSON(tenant, http.MethodPost, "/v1/subscriptions/"+sub.Subscription.Id.String()+"/replays",
+	n.callJSON(tenant, http.MethodPost, "/nagare/v1/subscriptions/"+sub.Subscription.Id.String()+"/replays",
 		map[string]any{"since": time.Now().Add(-time.Hour), "until": time.Now().Add(time.Minute)}, http.StatusAccepted, &replay)
 	if replay.Replayed != 2 {
 		t.Fatalf("replayed = %d, want the 2 dead deliveries left", replay.Replayed)
@@ -161,7 +161,7 @@ func TestDeadDeliveriesComeBackWithRetryAndReplay(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	checkAcceptedOnce(t, ep, events)
 	var detail webhooksrest.DeliveryDetail
-	n.callJSON(tenant, http.MethodGet, "/v1/subscriptions/"+sub.Subscription.Id.String()+"/deliveries/"+first.Id.String(), nil, http.StatusOK, &detail)
+	n.callJSON(tenant, http.MethodGet, "/nagare/v1/subscriptions/"+sub.Subscription.Id.String()+"/deliveries/"+first.Id.String(), nil, http.StatusOK, &detail)
 	if detail.Delivery.Status != "delivered" || len(detail.Attempts) < 2 || detail.Attempts[len(detail.Attempts)-1].Number != int32(len(detail.Attempts)) {
 		t.Errorf("retried delivery = %+v with %d attempts", detail.Delivery, len(detail.Attempts))
 	}
@@ -215,7 +215,7 @@ func TestSecretsAreEncryptedPerTenantAndRotate(t *testing.T) {
 	}
 
 	var rotation webhooksrest.SecretRotation
-	n.callJSON(tenant, http.MethodPost, "/v1/subscriptions/"+sub.Subscription.Id.String()+"/secret/rotate", map[string]any{"overlap_seconds": 3600}, http.StatusOK, &rotation)
+	n.callJSON(tenant, http.MethodPost, "/nagare/v1/subscriptions/"+sub.Subscription.Id.String()+"/secret/rotate", map[string]any{"overlap_seconds": 3600}, http.StatusOK, &rotation)
 	next, err := domain.ParseSecret(rotation.Secret)
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestSubscriptionsRefuseUnsafeEndpointsAndUnknownTypes(t *testing.T) {
 		"unknown type":  {map[string]any{"url": "https://127.0.0.1:8443/kumi", "event_types": []string{"kura.balance.*"}}, "NAGARE-0002"},
 	}
 	for name, c := range cases {
-		resp := n.call(tenant, http.MethodPost, "/v1/subscriptions", c.body)
+		resp := n.call(tenant, http.MethodPost, "/nagare/v1/subscriptions", c.body)
 		if resp.status != http.StatusUnprocessableEntity || !strings.Contains(string(resp.body), c.code) {
 			t.Errorf("%s: %d %s, want 422 %s", name, resp.status, resp.body, c.code)
 		}

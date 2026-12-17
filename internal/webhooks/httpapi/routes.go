@@ -44,17 +44,17 @@ func (h *WebhookRoutes) Register(mux *http.ServeMux, authenticate func(http.Hand
 	handle := func(pattern, useCase string, fn func(w http.ResponseWriter, r *http.Request) error) {
 		mux.Handle(pattern, authenticate(h.wrap(useCase, fn)))
 	}
-	handle("GET /v1/event-types", "list_event_types", h.listEventTypes)
-	handle("POST /v1/subscriptions", "create_subscription", h.createSubscription)
-	handle("GET /v1/subscriptions", "list_subscriptions", h.listSubscriptions)
-	handle("GET /v1/subscriptions/{subscription_id}", "get_subscription", h.getSubscription)
-	handle("PATCH /v1/subscriptions/{subscription_id}", "update_subscription", h.updateSubscription)
-	handle("DELETE /v1/subscriptions/{subscription_id}", "delete_subscription", h.deleteSubscription)
-	handle("POST /v1/subscriptions/{subscription_id}/secret/rotate", "rotate_secret", h.rotateSecret)
-	handle("GET /v1/subscriptions/{subscription_id}/deliveries", "list_deliveries", h.listDeliveries)
-	handle("GET /v1/subscriptions/{subscription_id}/deliveries/{delivery_id}", "get_delivery", h.getDelivery)
-	handle("POST /v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/retry", "retry_delivery", h.retryDelivery)
-	handle("POST /v1/subscriptions/{subscription_id}/replays", "replay_dead_deliveries", h.replayDeadDeliveries)
+	handle("GET /nagare/v1/event-types", "list_event_types", h.listEventTypes)
+	handle("POST /nagare/v1/subscriptions", "create_subscription", h.createSubscription)
+	handle("GET /nagare/v1/subscriptions", "list_subscriptions", h.listSubscriptions)
+	handle("GET /nagare/v1/subscriptions/{subscription_id}", "get_subscription", h.getSubscription)
+	handle("PATCH /nagare/v1/subscriptions/{subscription_id}", "update_subscription", h.updateSubscription)
+	handle("DELETE /nagare/v1/subscriptions/{subscription_id}", "delete_subscription", h.deleteSubscription)
+	handle("POST /nagare/v1/subscriptions/{subscription_id}/secret/rotate", "rotate_secret", h.rotateSecret)
+	handle("GET /nagare/v1/subscriptions/{subscription_id}/deliveries", "list_deliveries", h.listDeliveries)
+	handle("GET /nagare/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}", "get_delivery", h.getDelivery)
+	handle("POST /nagare/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/retry", "retry_delivery", h.retryDelivery)
+	handle("POST /nagare/v1/subscriptions/{subscription_id}/replays", "replay_dead_deliveries", h.replayDeadDeliveries)
 }
 
 func (h *WebhookRoutes) wrap(useCase string, fn func(w http.ResponseWriter, r *http.Request) error) http.Handler {

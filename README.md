@@ -4,7 +4,7 @@ Binário do Nagare, o hub de streaming da plataforma. Nesta primeira versão ele
 
 | Deployment | `RUN_MODE` | O que roda |
 |---|---|---|
-| `platform-nagare-api` | `api` | `/v1/event-types`, `/v1/subscriptions` e as entregas |
+| `platform-nagare-api` | `api` | `/nagare/v1/event-types`, `/nagare/v1/subscriptions` e as entregas |
 | `platform-nagare-delivery-worker` | `worker`, `NAGARE_WORKERS=ingest,dispatch,cleanup` | consumo dos tópicos do Kura, despacho por tenant e limpeza |
 | `platform-nagare-provisioner-worker` | `worker`, `NAGARE_WORKERS=provisioner` | cria o schema `<base>_nagare` de um tenant novo (ADR-0012) |
 
@@ -26,12 +26,12 @@ O contrato mora aqui (ADR-0009): `api/openapi/nagare-webhooks.v1.yaml` e `api/er
 
 | Rota | Escopo |
 |---|---|
-| `GET /v1/event-types` | `webhooks:subscriptions:read` |
-| `POST /v1/subscriptions`, `PATCH` e `DELETE .../{subscription_id}` | `webhooks:subscriptions:write` |
-| `GET /v1/subscriptions` e `GET .../{subscription_id}` | `webhooks:subscriptions:read` |
-| `POST .../{subscription_id}/secret/rotate` | `webhooks:subscriptions:write` |
-| `GET .../{subscription_id}/deliveries` e `GET .../deliveries/{delivery_id}` | `webhooks:deliveries:read` |
-| `POST .../deliveries/{delivery_id}/retry` e `POST .../{subscription_id}/replays` | `webhooks:deliveries:write` |
+| `GET /nagare/v1/event-types` | `nagare:subscriptions:read` |
+| `POST /nagare/v1/subscriptions`, `PATCH` e `DELETE .../{subscription_id}` | `nagare:subscriptions:write` |
+| `GET /nagare/v1/subscriptions` e `GET .../{subscription_id}` | `nagare:subscriptions:read` |
+| `POST .../{subscription_id}/secret/rotate` | `nagare:subscriptions:write` |
+| `GET .../{subscription_id}/deliveries` e `GET .../deliveries/{delivery_id}` | `nagare:deliveries:read` |
+| `POST .../deliveries/{delivery_id}/retry` e `POST .../{subscription_id}/replays` | `nagare:deliveries:write` |
 
 - O segredo `whsec_...` só aparece na criação e na rotação. No banco ele fica cifrado pela porta `SecretCipher`, implementada sobre a porta de chaves do `kumi-keys` (ADR-0032): envelope `kk1.<provedor>.…` com uma DEK por segredo e o tenant no contexto. O provedor (`vault`, `local` ou `aws`) vem das variáveis `KEYS_*`.
 - A URL do cliente passa pela política de egress na criação, na edição e de novo no `Dialer` de cada envio (`internal/webhooks/adapters/egress`).

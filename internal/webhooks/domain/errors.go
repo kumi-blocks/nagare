@@ -17,7 +17,7 @@ func define(d errcodes.Definition) errs.Definition {
 }
 
 func newUnknownEventType(filter string) error {
-	return errs.Newf(ErrUnknownEventType, "event type filter %q matches no event type; see GET /v1/event-types", filter)
+	return errs.Newf(ErrUnknownEventType, "event type filter %q matches no event type; see GET /nagare/v1/event-types", filter)
 }
 
 func newInvalidFilters(message string) error {

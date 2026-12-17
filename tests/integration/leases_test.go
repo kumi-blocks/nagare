@@ -32,7 +32,7 @@ func TestADeliveryBeingSentIsNeitherRetriedNorOverwrittenByAStaleWorker(t *testi
 	if len(pending) != 1 {
 		t.Fatalf("pending deliveries = %d, want 1", len(pending))
 	}
-	retryPath := "/v1/subscriptions/" + sub.Subscription.Id.String() + "/deliveries/" + pending[0].Id.String() + "/retry"
+	retryPath := "/nagare/v1/subscriptions/" + sub.Subscription.Id.String() + "/deliveries/" + pending[0].Id.String() + "/retry"
 	retry := n.call(tenant, http.MethodPost, retryPath, nil)
 	if retry.status != http.StatusConflict || !strings.Contains(string(retry.body), "NAGARE-0004") {
 		t.Errorf("retry while the send is in flight: %d %s, want 409 NAGARE-0004", retry.status, retry.body)
