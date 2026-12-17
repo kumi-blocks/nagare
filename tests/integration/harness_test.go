@@ -26,6 +26,7 @@ import (
 	"github.com/kumi-blocks/libs/kumi-core/go/clock"
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 	"github.com/kumi-blocks/libs/kumi-events/go/cloudevent"
+	"github.com/kumi-blocks/libs/kumi-events/go/consumer"
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys"
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys/vaulttransit"
 	"github.com/kumi-blocks/libs/kumi-license/go/license"
@@ -43,6 +44,7 @@ import (
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/keyport"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/vault"
 	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/webhooks/eventsapi"
 	"github.com/kumi-blocks/nagare/internal/webhooks/httpapi"
 )
 
@@ -159,6 +161,7 @@ func startNagareWith(t *testing.T, resolver tenancy.Resolver, cipher domain.Secr
 		Retention:        30 * 24 * time.Hour,
 		CleanupInterval:  200 * time.Millisecond,
 	}
+	createConsumerTopics(t, eventsapi.ConsumerName+cfg.KafkaGroupSuffix)
 	n := &nagare{
 		t: t, cfg: cfg, db: postgres.NewDB(pool, postgres.WithSchemaSuffixes("nagare")), cipher: cipher,
 		license: newLicenseFile(t), recorder: apierr.NewRecorder(),
@@ -176,6 +179,16 @@ func startNagareWith(t *testing.T, resolver tenancy.Resolver, cipher domain.Secr
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 	return n
+}
+
+// createConsumerTopics creates the retry and dead letter topics of the ingest consumer group, which the broker does
+// not create on first use.
+func createConsumerTopics(t *testing.T, group string) {
+	t.Helper()
+	err := broker.CreateTopics(context.Background(), topicPartitions, consumer.BuildRetryTopic(group), consumer.BuildDeadLetterTopic(group))
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // newRouter is the API as bootstrap builds it, with the test license and, when given, a rate limit.

@@ -51,7 +51,7 @@ func setUp(ctx context.Context, teardown *testkit.Teardown) error {
 		var err error
 		broker, err = kafkatest.Start(ctx)
 		if err == nil {
-			err = broker.CreateTopics(ctx, topicPartitions, append(topics, topics[0]+".dlq", topics[1]+".dlq")...)
+			err = broker.CreateTopics(ctx, topicPartitions, topics...)
 		}
 		brokerStarted <- err
 	}()
