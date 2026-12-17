@@ -10,6 +10,7 @@ import (
 	"github.com/kumi-blocks/libs/kumi-ratelimit/go/ratelimit"
 	"github.com/kumi-blocks/libs/kumi-store/go/postgres"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/hashira"
+	tenantregistry "github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/localkey"
@@ -24,6 +25,7 @@ type Config struct {
 	Database         postgres.Config
 	Tenancy          tenancy.Config
 	Hashira          hashira.Config
+	Registry         tenantregistry.Config
 	Auth             auth.Config
 	RateLimit        ratelimit.Config
 	License          license.Config

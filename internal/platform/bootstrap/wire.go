@@ -159,6 +159,10 @@ func addAPI(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, 
 	if err != nil {
 		return func() {}, err
 	}
+	admitted, err := addTenantAdmission(a, cfg, resolver)
+	if err != nil {
+		return func() {}, err
+	}
 	verifier, keys, err := buildVerifier(cfg.Auth, a.Logger())
 	if err != nil {
 		return func() {}, err
@@ -175,7 +179,7 @@ func addAPI(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, 
 		return func() {}, err
 	}
 	router, err := NewAPIRouter(APIRouterConfig{
-		Routes: routes, Verifier: verifier, Resolver: resolver, RateLimit: rateLimit, DocsMode: docsMode, Logger: a.Logger(),
+		Routes: routes, Verifier: verifier, Resolver: admitted, RateLimit: rateLimit, DocsMode: docsMode, Logger: a.Logger(),
 	})
 	if err != nil {
 		closeLimiter()
