@@ -95,6 +95,7 @@ As chaves confiáveis vêm do binário. Enquanto a chave do Kanri não está no 
 Os tenants vêm só do registro do Kanri na `kumi-tenancy`: `TENANCY_FEED=kafka` (tópico `kanri.tenant.v1`) ou `TENANCY_FEED=file` (`tenants.json`, dev e BYOC). `TENANCY_FEED` é obrigatório; vazio, o processo não sobe. O registro é montado uma vez por processo, roda com a API ou, num processo só de workers, com os workers, e o `/readyz` espera a carga (`tenant-registry`).
 
 - **API:** o registro admite o tenant de cada requisição: desconhecido, `provisioning`, `suspended` ou `closed` → 401 `KUMI-0013`; sem o produto `nagare` → 403 `KUMI-0003`; `usage_blocked` → 403 `KUMI-0016`.
+- **Produto contratado (ADR 08 seção 8, ADR 25):** o registro também diz quais produtos o tenant contratou. `GET /nagare/v1/event-types` lista só os tipos desses produtos (e os `nagare.*`); um filtro que casa só com tipos de produto não contratado responde 403 `KUMI-0003`; a ingestão descarta o evento de produto não contratado e devolve ao retry o de tenant que o registro ainda não conhece. Quando o tenant deixa de contratar um produto, a assinatura fica como está e só deixa de receber os eventos dele.
 - **Ingestão:** o tenant é o `tid` do envelope, sem consulta ao registro: um evento escrito antes de uma suspensão é processado.
 - **Despacho, limpeza e relay:** um loop por tenant do registro, em qualquer estado, até o tenant sair do registro. Rodam com o role de `NAGARE_JOBS_DATABASE_URL`.
 
