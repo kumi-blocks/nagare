@@ -6,7 +6,6 @@ Binário do Nagare, o hub de streaming da plataforma. Nesta primeira versão ele
 |---|---|---|
 | `platform-nagare-api` | `api` | `/nagare/v1/event-types`, `/nagare/v1/subscriptions` e as entregas |
 | `platform-nagare-delivery-worker` | `worker`, `NAGARE_WORKERS=ingest,dispatch,cleanup` | consumo dos tópicos do Kura, despacho por tenant e limpeza |
-| `platform-nagare-provisioner-worker` | `worker`, `NAGARE_WORKERS=provisioner` | cria o schema `<base>_nagare` de um tenant novo (ADR-0012) |
 
 `RUN_MODE=all` roda API e workers no mesmo processo (dev e BYOC pequeno).
 
@@ -53,7 +52,11 @@ As chaves confiáveis vêm do binário. Enquanto a chave do Kanri não está no 
 
 | Variável | Padrão | Para |
 |---|---|---|
-| `NAGARE_WORKERS` | `ingest,dispatch,cleanup` | workers deste processo (`provisioner` também) |
+| `NAGARE_WORKERS` | `ingest,dispatch,cleanup` | workers deste processo |
+| `DATABASE_SCHEMA` | `nagare` | base do schema do produto: as tabelas ficam em `<base>_nagare`, uma vez para todos os tenants (ADR 21). O `migrate` e o processo leem a mesma variável |
+| `DATABASE_APP_ROLE` | | para o `migrate`: role de `DATABASE_URL`, que recebe os `GRANT`. Superuser, `BYPASSRLS` ou herdeiro do dono das tabelas é recusado |
+| `NAGARE_JOBS_DATABASE_URL` | | workers `dispatch` e `cleanup`: role próprio dos jobs que passam por todos os tenants, obrigatório para eles e diferente do `DATABASE_URL`. Também sem `BYPASSRLS`: cada transação abre no tenant da vez (ADR 07) |
+| `DATABASE_JOBS_ROLE` | | para o `migrate`: role de `NAGARE_JOBS_DATABASE_URL`, que recebe os mesmos `GRANT` e passa pela mesma recusa |
 | `KEYS_PROVIDER` | | obrigatória: `vault`, `local` ou `aws` (README do `kumi-keys`) |
 | `KEYS_CIPHER_KEY` | `nagare-webhook-secrets` | chave que embrulha as DEKs. No Vault, a chave Transit precisa de `derived=true` |
 | `KEYS_DEK_CACHE_TTL` | `5m` | quanto uma DEK aberta fica em memória; `0` desliga |
@@ -70,7 +73,6 @@ As chaves confiáveis vêm do binário. Enquanto a chave do Kanri não está no 
 | `NAGARE_CIRCUIT_THRESHOLD` | `5` | falhas seguidas até a assinatura entrar em espera |
 | `NAGARE_DELIVERY_MAX_AGE` | `72h` | prazo até a entrega virar `dead` |
 | `NAGARE_RETENTION` | `720h` | idade em que eventos e entregas são apagados |
-| `NAGARE_PROVISIONER_DATABASE_URL` | | role que cria schemas, só no provisioner |
 | `API_DOCS_MODE` | `protected` | Swagger UI em `/nagare/v1/docs`: `protected`, `public` ou `off` |
 | `LICENSE_FILE` | `/etc/kumi/license/license.jwt` | licença montada do Secret |
 | `LICENSE_DEPLOYMENT_ID`, `LICENSE_CHECK_EVERY` | `1h` na releitura | ver o README do `kumi-license` |
@@ -78,14 +80,22 @@ As chaves confiáveis vêm do binário. Enquanto a chave do Kanri não está no 
 | `RATELIMIT_DEFAULT_RPS`, `RATELIMIT_DEFAULT_BURST` | sem limite | taxa de todo tenant até o registro do tenant ter `rate` |
 | `RATELIMIT_VALKEY_*` | | endereço e credenciais do Valkey |
 
-## Registro de tenants do Kanri (KUM-119, ADR 13)
+## Tenants e dados (ADR 13, ADR 21)
 
-Com `TENANCY_FEED=kafka` (tópico `kanri.tenant.v1`) ou `TENANCY_FEED=file` (`tenants.json` do BYOC), a API admite o tenant de cada requisição pelo registro da `kumi-tenancy`: desconhecido, `provisioning`, `suspended` ou `closed` → 401 `KUMI-0013`; sem o produto `nagare` → 403 `KUMI-0003`; `usage_blocked` → 403 `KUMI-0016`. O `/readyz` espera a carga (`tenant-registry`). O resolver de `TENANCY_SOURCE` continua dando o schema, e a ingestão de eventos não passa pelo registro. Com `TENANCY_FEED` vazio o registro fica desligado (transição). Variáveis no README da `kumi-tenancy`.
+Os tenants vêm só do registro do Kanri na `kumi-tenancy`: `TENANCY_FEED=kafka` (tópico `kanri.tenant.v1`) ou `TENANCY_FEED=file` (`tenants.json`, dev e BYOC). `TENANCY_FEED` é obrigatório; vazio, o processo não sobe. O registro é montado uma vez por processo, roda com a API ou, num processo só de workers, com os workers, e o `/readyz` espera a carga (`tenant-registry`).
+
+- **API:** o registro admite o tenant de cada requisição: desconhecido, `provisioning`, `suspended` ou `closed` → 401 `KUMI-0013`; sem o produto `nagare` → 403 `KUMI-0003`; `usage_blocked` → 403 `KUMI-0016`.
+- **Ingestão:** o tenant é o `tid` do envelope, sem consulta ao registro: um evento escrito antes de uma suspensão é processado.
+- **Despacho e limpeza:** um loop por tenant do registro, em qualquer estado, até o tenant sair do registro. Rodam com o role de `NAGARE_JOBS_DATABASE_URL`.
+
+Todos os tenants ficam nas mesmas tabelas de `<DATABASE_SCHEMA>_nagare`. Quem separa é o RLS: toda tabela com `tenant_id` tem `FORCE ROW LEVEL SECURITY` e a política `tenant_id = NULLIF(current_setting('kumi.tenant_id', true), '')::uuid`, então uma transação sem tenant não vê nem grava nada. Um tenant novo não exige nada no Nagare. Em `KUMI_ENV=local`, `make run` lê o `config/tenants.json` do repositório (`KUMI_CONFIG_DIR`); no ambiente de dev, o arquivo montado em `/etc/kumi/tenancy/tenants.json`.
 
 ## Testes
 
 `make test-integration` sobe Postgres, Redpanda e Vault com testcontainers e um endpoint de cliente falso com TLS. Os testes conferem que cada evento chega uma vez durante e depois de uma queda do endpoint, que a assinatura verifica, que o circuito limita as tentativas, que retry e replay trazem de volta as entregas mortas e que um worker morto no meio do envio reenvia com o mesmo `webhook-id`. Também conferem que o rewrap move um segredo `vault:v1:` para o envelope `kk1.vault.` sem quebrar a assinatura das entregas.
 
 Também conferem o contrato de erros de todas as rotas, a licença vencida (só a criação é recusada) e o rate limit por tenant.
+
+Os tenants dos testes são de um registro (`tenanttest.NewFixture`) e dividem um schema, como em produção. Os testes de isolamento conferem que outro tenant não vê assinatura, entrega nem evento pela API; que um `SELECT` sem `WHERE`, com o role da API e com o de jobs, só devolve o próprio tenant em toda tabela com `tenant_id`; que sem tenant (inclusive numa conexão que já teve um) nada aparece e o insert é recusado; que toda tabela força o RLS com a política de `NULLIF`; e que o `migrate` recusa um role de aplicação ou de jobs com `BYPASSRLS`, superuser ou herdeiro do dono. O BYOC roda com `TENANCY_FEED=file` e um tenant.
 
 O `go.mod` aponta as libs para `../libs` com `replace`, até elas serem publicadas com tag.

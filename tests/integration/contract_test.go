@@ -33,7 +33,7 @@ func expectProblem(t *testing.T, name string, resp apiResponse, status int, code
 // TestEveryRouteAnswersOnlyTheCodesItDeclares drives the error paths of the routes through the real chain; the
 // recorder of startNagare fails the test when a route answers a code its operation does not declare.
 func TestEveryRouteAnswersOnlyTheCodesItDeclares(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_c")
+	tenant := newTenant()
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	sub := n.subscribe(tenant, ep, "kura.transaction.*")
@@ -67,12 +67,12 @@ func TestEveryRouteAnswersOnlyTheCodesItDeclares(t *testing.T) {
 	}
 
 	n.cfg.MaxSubscriptions = 1
-	limited := n.recorder.Wrap(n.newRouter(tenants.Resolver, nil))
+	limited := n.recorder.Wrap(n.newRouter(buildGate(t, tenants), nil))
 	expectProblem(t, "subscription limit", n.callWith(limited, tenant, http.MethodPost, "/nagare/v1/subscriptions", map[string]any{"url": ep.server.URL + "/hooks", "event_types": []string{"kura.*"}}, allScopes...), 422, "NAGARE-0003")
 }
 
 func TestAnExpiredLicenseRefusesOnlyNewSubscriptions(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_c")
+	tenant := newTenant()
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	sub := n.subscribe(tenant, ep, "kura.transaction.*")
@@ -94,12 +94,12 @@ func TestAnExpiredLicenseRefusesOnlyNewSubscriptions(t *testing.T) {
 }
 
 func TestTheRateLimitOfTheTenantAnswers429(t *testing.T) {
-	a := tenants.FindTenant(t, "tenant_c")
-	b := tenants.FindTenant(t, "tenant_d")
+	a := newTenant()
+	b := newTenant()
 	n := startNagare(t)
 	limiter := ratelimit.NewMemoryLimiter(100)
 	policy := ratelimit.NewStaticPolicy(ratelimit.Policy{Plan: "default", RequestsPerSecond: 1, Burst: 2})
-	router := n.recorder.Wrap(n.newRouter(tenants.Resolver, ratelimit.NewMiddleware(limiter, "nagare", policy, slog.New(slog.DiscardHandler))))
+	router := n.recorder.Wrap(n.newRouter(buildGate(t, tenants), ratelimit.NewMiddleware(limiter, "nagare", policy, slog.New(slog.DiscardHandler))))
 	call := func(tenant tenancy.Tenant) apiResponse {
 		return n.callWith(router, tenant, http.MethodGet, "/nagare/v1/event-types", nil, allScopes...)
 	}

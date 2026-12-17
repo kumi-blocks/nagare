@@ -18,7 +18,7 @@ import (
 )
 
 func TestADeliveryBeingSentIsNeitherRetriedNorOverwrittenByAStaleWorker(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_e")
+	tenant := newTenant()
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	ep.setMode(modeHang)
@@ -63,11 +63,11 @@ func TestADeliveryBeingSentIsNeitherRetriedNorOverwrittenByAStaleWorker(t *testi
 }
 
 func TestASecretNagareCannotDecryptBacksOffWithoutBlamingTheEndpoint(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_e")
+	tenant := newTenant()
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	sub := n.subscribe(tenant, ep, "kura.hold.expired.v1")
-	execAdmin(t, "UPDATE tenant_e_nagare.subscription_secrets SET ciphertext = 'kk1.vault.broken' WHERE subscription_id = $1",
+	execAdmin(t, "UPDATE nagare_nagare.subscription_secrets SET ciphertext = 'kk1.vault.broken' WHERE subscription_id = $1",
 		sub.Subscription.ID)
 	n.startDispatch(tenant, ep)
 	publish(t, tenant, newHoldEvent("kura.hold.expired.v1", "expired"))
@@ -85,7 +85,7 @@ func TestASecretNagareCannotDecryptBacksOffWithoutBlamingTheEndpoint(t *testing.
 		t.Errorf("endpoint got %d requests without a signature", ep.countRequests())
 	}
 	var failures int
-	queryAdmin(t, &failures, "SELECT consecutive_failures FROM tenant_e_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
+	queryAdmin(t, &failures, "SELECT consecutive_failures FROM nagare_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
 	if failures != 0 {
 		t.Errorf("consecutive failures = %d, want 0: the endpoint was never called", failures)
 	}

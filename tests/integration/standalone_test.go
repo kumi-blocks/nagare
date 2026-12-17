@@ -15,29 +15,36 @@ import (
 
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys"
 	keyslocal "github.com/kumi-blocks/libs/kumi-keys/go/keys/localkey"
-	"github.com/kumi-blocks/libs/kumi-testkit/go/pgtest"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/tenanttest"
 
-	"github.com/kumi-blocks/nagare/internal/platform/migrate"
+	"github.com/kumi-blocks/nagare/internal/platform/bootstrap"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/keyport"
-	"github.com/kumi-blocks/nagare/migrations"
 )
 
-func TestASingleTenantInstallDeliversWithoutHashiraOrVault(t *testing.T) {
-	solo, err := tenanttest.NewSingle("tenant_solo")
+// TestABYOCInstallWithOneTenantFileDelivers is the single tenant install: the same code, with the tenant registry
+// read from a tenants.json of one tenant (TENANCY_FEED=file), local keys instead of Vault and a schema of its own.
+func TestABYOCInstallWithOneTenantFileDelivers(t *testing.T) {
+	const base = "byoc"
+	if err := migrateBase(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	solo := tenanttest.NewFixture("nagare", 1)
+	tenantsFile := filepath.Join(t.TempDir(), "tenants.json")
+	if err := solo.WriteFile(tenantsFile); err != nil {
+		t.Fatal(err)
+	}
+	cfg := bootstrap.Config{Registry: registry.Config{Feed: registry.FeedFile, File: tenantsFile}}
+	reg, _, err := bootstrap.BuildTenantRegistry(cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	migrator, err := migrate.New(slog.New(slog.DiscardHandler), migrate.Options{
-		DatabaseURL: adminURL,
-		AppRole:     pgtest.AppRole,
-		Source:      migrations.FS,
-		BaseSchemas: solo.ListSchemas(),
-	})
-	if err != nil {
-		t.Fatal(err)
+	tenant := solo.Tenants[0]
+	if listed := reg.ListTenants(); len(listed) != 1 || listed[0].ID != tenant.ID {
+		t.Fatalf("registry = %+v, want the one tenant of the file", listed)
 	}
-	if err = migrator.Up(context.Background()); err != nil {
+	gate, err := bootstrap.NewTenantGate(reg)
+	if err != nil {
 		t.Fatal(err)
 	}
 	keyDir := t.TempDir()
@@ -58,12 +65,11 @@ func TestASingleTenantInstallDeliversWithoutHashiraOrVault(t *testing.T) {
 	}
 	cipher := keyport.NewCipher(port.Cipher(), nil)
 
-	tenant := solo.FindTenant(t, "tenant_solo")
-	n := startNagareWith(t, solo.Resolver, cipher)
+	n := startNagareWith(t, base, gate, cipher)
 	ep := newEndpoint(t)
 	sub := n.subscribe(tenant, ep, "kura.transaction.*", "kura.hold.*")
 	var ciphertext string
-	queryAdmin(t, &ciphertext, "SELECT ciphertext FROM tenant_solo_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.ID)
+	queryAdmin(t, &ciphertext, "SELECT ciphertext FROM byoc_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.ID)
 	if !strings.HasPrefix(ciphertext, "kk1.local.") || strings.Contains(ciphertext, strings.TrimPrefix(sub.Secret, "whsec_")) {
 		t.Fatalf("stored secret %q is not a local ciphertext", ciphertext)
 	}

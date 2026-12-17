@@ -7,16 +7,13 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
+	"github.com/kumi-blocks/libs/kumi-store/go/postgres"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
-
-	"github.com/kumi-blocks/nagare/internal/platform/registry"
 )
 
 const (
@@ -29,11 +26,12 @@ var Groups = []string{"nagare"}
 type Options struct {
 	DatabaseURL string
 	AppRole     string
-	Source      fs.FS
-	BaseSchemas []string
-	// IncludeProvisioned adds every base the provisioner marked in the database (tenants created by Hashira), so
-	// that a deploy brings them to the latest version too.
-	IncludeProvisioned bool
+	// JobsRole is the role of the workers that go through every tenant (dispatch, cleanup): granted like AppRole and
+	// held to the same checks.
+	JobsRole string
+	Source   fs.FS
+	// BaseSchema is the product's base (DATABASE_SCHEMA): the tables live in <base>_<group>, shared by every tenant.
+	BaseSchema string
 }
 
 type Migrator struct {
@@ -51,10 +49,7 @@ type MigrationStatus struct {
 }
 
 func New(logger *slog.Logger, opts Options) (*Migrator, error) {
-	if len(opts.BaseSchemas) == 0 && !opts.IncludeProvisioned {
-		return nil, errors.New("no tenant schema to migrate")
-	}
-	if err := validateBaseSchemas(opts.BaseSchemas); err != nil {
+	if err := validateBaseSchema(opts.BaseSchema); err != nil {
 		return nil, err
 	}
 	if opts.Source == nil {
@@ -67,25 +62,6 @@ func New(logger *slog.Logger, opts Options) (*Migrator, error) {
 	return &Migrator{logger: logger, opts: opts, config: config}, nil
 }
 
-// ListBaseSchemas returns the bases of the static tenants. With TENANCY_SOURCE=hashira and no static tenant the
-// list is empty: the provisioned tenants come from the database (IncludeProvisioned).
-func ListBaseSchemas(cfg tenancy.Config) ([]string, error) {
-	if cfg.Source == tenancy.SourceHashira && cfg.Tenants == "" && cfg.TenantsFile == "" {
-		return nil, nil
-	}
-	resolver, err := tenancy.NewStaticResolver(cfg)
-	if err != nil {
-		return nil, err
-	}
-	tenants := resolver.ListTenants()
-	schemas := make([]string, 0, len(tenants))
-	for _, t := range tenants {
-		schemas = append(schemas, t.Resources.Schema)
-	}
-	slices.Sort(schemas)
-	return schemas, nil
-}
-
 func BuildSchemaName(base, group string) string {
 	return base + "_" + group
 }
@@ -96,76 +72,24 @@ func (m *Migrator) Up(ctx context.Context) error {
 		return fmt.Errorf("connect database: %w", err)
 	}
 	defer func() { _ = admin.Close(ctx) }()
-	if err = checkAppRole(ctx, admin, m.opts.AppRole); err != nil {
+	if err = checkScopedRole(ctx, admin, "application", m.opts.AppRole); err != nil {
 		return err
 	}
-	bases, err := m.listBases(ctx, admin)
-	if err != nil {
+	if err = checkScopedRole(ctx, admin, "jobs", m.opts.JobsRole); err != nil {
 		return err
 	}
-	for _, base := range bases {
-		for _, group := range Groups {
-			schema := BuildSchemaName(base, group)
-			if _, err := admin.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+pgx.Identifier{schema}.Sanitize()); err != nil {
-				return fmt.Errorf("create schema %s: %w", schema, err)
+	for _, group := range Groups {
+		schema := BuildSchemaName(m.opts.BaseSchema, group)
+		if _, err := admin.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+pgx.Identifier{schema}.Sanitize()); err != nil {
+			return fmt.Errorf("create schema %s: %w", schema, err)
+		}
+		if err := m.upSchema(ctx, schema, group); err != nil {
+			return fmt.Errorf("migrate schema %s: %w", schema, err)
+		}
+		for _, role := range []string{m.opts.AppRole, m.opts.JobsRole} {
+			if err := grantAccess(ctx, admin, schema, role); err != nil {
+				return fmt.Errorf("grant %s on schema %s: %w", role, schema, err)
 			}
-			if err := m.upSchema(ctx, schema, group); err != nil {
-				return fmt.Errorf("migrate schema %s: %w", schema, err)
-			}
-			if err := grantAccess(ctx, admin, schema, m.opts.AppRole); err != nil {
-				return fmt.Errorf("grant %s on schema %s: %w", m.opts.AppRole, schema, err)
-			}
-		}
-	}
-	return nil
-}
-
-// listBases returns the configured bases plus, with IncludeProvisioned, the bases the provisioner marked, sorted
-// and without duplicates.
-func (m *Migrator) listBases(ctx context.Context, conn *pgx.Conn) ([]string, error) {
-	bases := slices.Clone(m.opts.BaseSchemas)
-	if m.opts.IncludeProvisioned {
-		marked, err := registry.ReadMarks(ctx, conn)
-		if err != nil {
-			return nil, err
-		}
-		for _, tenant := range marked {
-			bases = append(bases, tenant.Resources.Schema)
-		}
-	}
-	slices.Sort(bases)
-	bases = slices.Compact(bases)
-	if err := validateBaseSchemas(bases); err != nil {
-		return nil, err
-	}
-	if m.opts.IncludeProvisioned {
-		if err := m.warnUnmarked(ctx, conn, bases); err != nil {
-			return nil, err
-		}
-	}
-	return bases, nil
-}
-
-// warnUnmarked reports the bases that hold Nagare migrations but are neither listed nor marked: a provisioning that
-// failed before the mark leaves one, and no deploy upgrades it until Hashira provisions the tenant again.
-func (m *Migrator) warnUnmarked(ctx context.Context, conn *pgx.Conn, bases []string) error {
-	rows, err := conn.Query(ctx, `
-		SELECT left(n.nspname, length(n.nspname) - length('_nagare'))
-		FROM pg_namespace n
-		WHERE n.nspname LIKE '%\_nagare'
-		  AND coalesce(obj_description(n.oid, 'pg_namespace'), '') NOT LIKE 'kumi.tenant\_id=%'
-		  AND EXISTS (SELECT 1 FROM pg_tables t WHERE t.schemaname = n.nspname AND t.tablename = $1)
-		ORDER BY 1`, VersionTable)
-	if err != nil {
-		return fmt.Errorf("list unmarked schemas: %w", err)
-	}
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("list unmarked schemas: %w", err)
-	}
-	for _, base := range found {
-		if _, listed := slices.BinarySearch(bases, base); !listed {
-			m.logger.WarnContext(ctx, "tenant schema is not marked, so it is not migrated", "db_schema", base+"_nagare")
 		}
 	}
 	return nil
@@ -197,25 +121,14 @@ func (m *Migrator) upSchema(ctx context.Context, schema, group string) error {
 }
 
 func (m *Migrator) Status(ctx context.Context) ([]MigrationStatus, error) {
-	conn, err := pgx.ConnectConfig(ctx, m.config.Copy())
-	if err != nil {
-		return nil, fmt.Errorf("connect database: %w", err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	bases, err := m.listBases(ctx, conn)
-	if err != nil {
-		return nil, err
-	}
 	var statuses []MigrationStatus
-	for _, base := range bases {
-		for _, group := range Groups {
-			schema := BuildSchemaName(base, group)
-			found, err := m.readSchemaStatus(ctx, schema, group)
-			if err != nil {
-				return nil, fmt.Errorf("status of schema %s: %w", schema, err)
-			}
-			statuses = append(statuses, found...)
+	for _, group := range Groups {
+		schema := BuildSchemaName(m.opts.BaseSchema, group)
+		found, err := m.readSchemaStatus(ctx, schema, group)
+		if err != nil {
+			return nil, fmt.Errorf("status of schema %s: %w", schema, err)
 		}
+		statuses = append(statuses, found...)
 	}
 	return statuses, nil
 }
@@ -282,14 +195,12 @@ func (m *Migrator) openProvider(schema, group string) (*goose.Provider, *sql.DB,
 	return provider, db, nil
 }
 
-func validateBaseSchemas(schemas []string) error {
-	for _, schema := range schemas {
-		if err := tenancy.ValidateSchema(schema); err != nil {
-			return err
-		}
-		if len(schema) > maxBaseSchemaLen {
-			return fmt.Errorf("schema %q is longer than %d characters", schema, maxBaseSchemaLen)
-		}
+func validateBaseSchema(schema string) error {
+	if err := postgres.ValidateSchema(schema); err != nil {
+		return err
+	}
+	if len(schema) > maxBaseSchemaLen {
+		return fmt.Errorf("schema %q is longer than %d characters", schema, maxBaseSchemaLen)
 	}
 	return nil
 }

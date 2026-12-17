@@ -14,7 +14,7 @@ import (
 const tenantLoopsName = "tenant-loops"
 
 type tenantLister interface {
-	ListTenants(ctx context.Context) ([]tenancy.Tenant, error)
+	ListTenants() []tenancy.Tenant
 }
 
 // TenantLoop is a polling loop that runs once per tenant, with the tenant in its context.
@@ -24,9 +24,9 @@ type TenantLoop struct {
 	Run      func(ctx context.Context) error
 }
 
-// tenantSupervisor runs the dispatch and cleanup loops once per tenant. It starts them for every tenant that
-// shows up in the registry later, so a tenant provisioned at runtime gets its webhooks without a restart, and stops
-// them for a tenant that leaves it.
+// tenantSupervisor runs the dispatch and cleanup loops once per tenant of the tenant registry, in any status: a
+// suspended tenant still has deliveries to finish (ADR 21 section 3). It starts them for every tenant that shows up in
+// the registry later, so a new tenant gets its webhooks without a restart, and stops them for a tenant that leaves it.
 type tenantSupervisor struct {
 	tenants tenantLister
 	loops   []TenantLoop
@@ -59,13 +59,7 @@ func (s *tenantSupervisor) Run(ctx context.Context) error {
 }
 
 func (s *tenantSupervisor) syncTenantLoops(ctx context.Context, wg *sync.WaitGroup) {
-	tenants, err := s.tenants.ListTenants(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.logger.WarnContext(ctx, "list tenants failed", "error", err)
-		}
-		return
-	}
+	tenants := s.tenants.ListTenants()
 	listed := make(map[ids.UUID]bool, len(tenants))
 	for _, tenant := range tenants {
 		listed[tenant.ID] = true
@@ -75,14 +69,14 @@ func (s *tenantSupervisor) syncTenantLoops(ctx context.Context, wg *sync.WaitGro
 		tenantCtx, cancel := context.WithCancel(tenancy.WithTenant(ctx, tenant))
 		s.running[tenant.ID] = cancel
 		for _, l := range s.loops {
-			loop := app.NewPollingLoop(l.Name+"-"+tenant.Resources.Schema, l.Interval, s.logger, l.Run)
+			loop := app.NewPollingLoop(l.Name+"-"+tenant.ID.String(), l.Interval, s.logger, l.Run)
 			wg.Go(func() {
 				if err := loop.Run(tenantCtx); err != nil {
 					s.logger.ErrorContext(ctx, "tenant loop stopped", "loop", l.Name, "tenant_id", tenant.ID.String(), "error", err)
 				}
 			})
 		}
-		s.logger.InfoContext(ctx, "tenant loops started", "tenant_id", tenant.ID.String(), "db_schema", tenant.Resources.Schema)
+		s.logger.InfoContext(ctx, "tenant loops started", "tenant_id", tenant.ID.String())
 	}
 	for id, cancel := range s.running {
 		if listed[id] {

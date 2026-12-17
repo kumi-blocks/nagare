@@ -36,6 +36,7 @@ lint: migrate-lint api-lint
 	golangci-lint run --build-tags integration ./...
 
 run migrate migrate-status: export KUMI_ENV ?= local
+run migrate migrate-status: export KUMI_CONFIG_DIR ?= $(CURDIR)/config
 run: build-dev
 	./bin/platform-nagare migrate up
 	./bin/platform-nagare

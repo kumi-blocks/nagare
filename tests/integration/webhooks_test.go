@@ -19,7 +19,7 @@ import (
 )
 
 func TestEveryEventArrivesOnceThroughAnOutage(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_a")
+	tenant := newTenant()
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	ep.setMode(modeDown)
@@ -42,7 +42,7 @@ func TestEveryEventArrivesOnceThroughAnOutage(t *testing.T) {
 	before := ep.countRequests()
 	waitFor(t, "failed attempts while the endpoint drops connections", 20*time.Second, func() bool { return ep.countRequests() >= before+5 })
 	var failures int
-	queryAdmin(t, &failures, "SELECT consecutive_failures FROM tenant_a_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
+	queryAdmin(t, &failures, "SELECT consecutive_failures FROM nagare_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
 	if failures < circuitThreshold {
 		t.Fatalf("consecutive failures = %d, want the circuit open (>= %d)", failures, circuitThreshold)
 	}
@@ -63,7 +63,7 @@ func TestEveryEventArrivesOnceThroughAnOutage(t *testing.T) {
 	if peak := ep.maxSeen.Load(); peak > maxInFlight {
 		t.Errorf("endpoint saw %d calls at once, want at most %d", peak, maxInFlight)
 	}
-	queryAdmin(t, &failures, "SELECT consecutive_failures FROM tenant_a_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
+	queryAdmin(t, &failures, "SELECT consecutive_failures FROM nagare_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
 	if failures != 0 {
 		t.Errorf("consecutive failures = %d after a success, want 0", failures)
 	}
@@ -115,7 +115,7 @@ func checkAcceptedOnce(t *testing.T, ep *endpoint, events []kuraEvent) {
 }
 
 func TestDeadDeliveriesComeBackWithRetryAndReplay(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_b")
+	tenant := newTenant()
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	ep.setMode(modeDown)
@@ -136,7 +136,7 @@ func TestDeadDeliveriesComeBackWithRetryAndReplay(t *testing.T) {
 		}
 		return true
 	})
-	execAdmin(t, "UPDATE tenant_b_nagare.deliveries SET expires_at = now() WHERE subscription_id = $1", sub.Subscription.ID)
+	execAdmin(t, "UPDATE nagare_nagare.deliveries SET expires_at = now() WHERE subscription_id = $1", sub.Subscription.ID)
 	waitFor(t, "every delivery dead", 20*time.Second, func() bool { return len(n.listDeliveries(tenant, sub.Subscription.ID, "dead")) == len(events) })
 	if pending := n.listDeliveries(tenant, sub.Subscription.ID, "pending"); len(pending) != 0 {
 		t.Fatalf("pending deliveries = %d, want 0", len(pending))
@@ -170,7 +170,7 @@ func TestDeadDeliveriesComeBackWithRetryAndReplay(t *testing.T) {
 }
 
 func TestAWorkerKilledMidSendResendsWithTheSameWebhookID(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_c")
+	tenant := newTenant()
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	ep.setMode(modeHang)
@@ -198,13 +198,13 @@ func TestAWorkerKilledMidSendResendsWithTheSameWebhookID(t *testing.T) {
 }
 
 func TestSecretsAreEncryptedPerTenantAndRotate(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_d")
+	tenant := newTenant()
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	sub := n.subscribe(tenant, ep, "kura.transaction.*")
 
 	var ciphertext string
-	queryAdmin(t, &ciphertext, "SELECT ciphertext FROM tenant_d_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.ID)
+	queryAdmin(t, &ciphertext, "SELECT ciphertext FROM nagare_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.ID)
 	if !strings.HasPrefix(ciphertext, "kk1.vault.") || strings.Contains(ciphertext, strings.TrimPrefix(sub.Secret, "whsec_")) {
 		t.Fatalf("stored secret %q is not a transit ciphertext", ciphertext)
 	}
@@ -212,7 +212,7 @@ func TestSecretsAreEncryptedPerTenantAndRotate(t *testing.T) {
 	if err != nil || domain.Secret(plain).Format() != sub.Secret {
 		t.Fatalf("decrypt with the owner tenant: %v", err)
 	}
-	if _, err = n.cipher.Decrypt(context.Background(), tenants.FindTenant(t, "tenant_a").ID, ciphertext); err == nil {
+	if _, err = n.cipher.Decrypt(context.Background(), newTenant().ID, ciphertext); err == nil {
 		t.Fatal("another tenant decrypted the secret")
 	}
 
@@ -233,7 +233,7 @@ func TestSecretsAreEncryptedPerTenantAndRotate(t *testing.T) {
 }
 
 func TestSubscriptionsRefuseUnsafeEndpointsAndUnknownTypes(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_d")
+	tenant := newTenant()
 	n := startNagare(t)
 	cases := map[string]struct {
 		body map[string]any
@@ -253,7 +253,7 @@ func TestSubscriptionsRefuseUnsafeEndpointsAndUnknownTypes(t *testing.T) {
 }
 
 func TestEventsThatCanNeverBeDeliveredGoToTheDeadLetterTopic(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_d")
+	tenant := newTenant()
 	n := startNagare(t)
 	broken := kuraEvent{id: ids.NewV7(), eventType: "kura.transaction.created.v1", payload: []byte("not json")}
 	publish(t, tenant, broken)

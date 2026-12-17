@@ -28,13 +28,8 @@ func NewIngester(ingest *command.IngestEvent, logger *slog.Logger) *Ingester {
 }
 
 func (i *Ingester) HandleEvent(ctx context.Context, event cloudevent.Event) error {
-	tenant, err := tenancy.Require(ctx)
-	if err != nil {
+	if _, err := tenancy.Require(ctx); err != nil {
 		return consumer.MarkPermanent(err)
-	}
-	if tenant.Resources.Schema == "" {
-		i.logger.DebugContext(ctx, "event skipped, tenant has no webhooks", "event_id", event.ID.String(), "tenant_id", tenant.ID.String())
-		return nil
 	}
 	created, err := i.ingest.Execute(ctx, domain.Event{
 		ID:          event.ID,

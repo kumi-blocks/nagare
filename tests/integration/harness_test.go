@@ -36,6 +36,7 @@ import (
 	"github.com/kumi-blocks/libs/kumi-store/go/postgres"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/authtest"
+	"github.com/kumi-blocks/libs/kumi-testkit/go/tenanttest"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/kumi-blocks/nagare/internal/platform/bootstrap"
@@ -63,6 +64,7 @@ type nagare struct {
 	t        *testing.T
 	cfg      bootstrap.Config
 	db       *postgres.DB
+	jobs     *postgres.DB
 	cipher   domain.SecretCipher
 	router   http.Handler
 	license  *licenseFile
@@ -108,7 +110,28 @@ func (f *licenseFile) expire() {
 
 func startNagare(t *testing.T) *nagare {
 	t.Helper()
-	return startNagareWith(t, tenants.Resolver, newVaultCipher(t))
+	return startNagareWith(t, baseSchema, buildGate(t, tenants), newVaultCipher(t))
+}
+
+// buildGate is the request resolver bootstrap builds over the tenant registry.
+func buildGate(t *testing.T, fixture *tenanttest.Fixture) tenancy.Resolver {
+	t.Helper()
+	gate, err := fixture.BuildGate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return gate
+}
+
+// openDB opens a pool on databaseURL over the product's schemas under base, as bootstrap does.
+func openDB(t *testing.T, databaseURL, base string) *postgres.DB {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return postgres.NewDB(pool, postgres.WithSchema(base, "nagare"))
 }
 
 // newVaultCipher seals with the key port on Vault Transit and still reads the vault:v<n>: secrets written before it.
@@ -134,15 +157,11 @@ func newLegacyVault() (*vault.TransitCipher, error) {
 	return vault.NewTransitCipher(vault.Config{Address: vaultAddress, Token: vaultToken, Mount: "transit", Key: transitKey})
 }
 
-// startNagareWith runs the API and the ingest consumer against the given tenant source and secret cipher.
-func startNagareWith(t *testing.T, resolver tenancy.Resolver, cipher domain.SecretCipher) *nagare {
+// startNagareWith runs the API and the ingest consumer on the API's role and the schemas under base, with the given
+// request resolver and secret cipher. The dispatch and cleanup run on the jobs role, as the workers do.
+func startNagareWith(t *testing.T, base string, resolver tenancy.Resolver, cipher domain.SecretCipher) *nagare {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	pool, err := pgxpool.New(ctx, appURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
 	t.Cleanup(cancel)
 	logger := slog.New(slog.DiscardHandler)
 	cfg := bootstrap.Config{
@@ -163,12 +182,12 @@ func startNagareWith(t *testing.T, resolver tenancy.Resolver, cipher domain.Secr
 	}
 	createConsumerTopics(t, eventsapi.ConsumerName+cfg.KafkaGroupSuffix)
 	n := &nagare{
-		t: t, cfg: cfg, db: postgres.NewDB(pool, postgres.WithSchemaSuffixes("nagare")), cipher: cipher,
+		t: t, cfg: cfg, db: openDB(t, appURL, base), jobs: openDB(t, jobsURL, base), cipher: cipher,
 		license: newLicenseFile(t), recorder: apierr.NewRecorder(),
 	}
 	n.router = n.recorder.Wrap(n.newRouter(resolver, nil))
 	t.Cleanup(n.checkAnsweredCodes)
-	ingest, err := bootstrap.NewIngestConsumer(n.db, cfg, resolver, logger)
+	ingest, err := bootstrap.NewIngestConsumer(n.db, cfg, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +253,7 @@ func newPolicy(t *testing.T) *egress.Policy {
 func (n *nagare) startDispatch(tenant tenancy.Tenant, ep *endpoint) (stop func()) {
 	n.t.Helper()
 	sender := egress.NewSender(newPolicy(n.t), egress.SenderConfig{Timeout: sendTimeout, TLSConfig: ep.clientTLS()}, clock.System())
-	loop, err := bootstrap.NewDispatchLoop(n.db, n.cipher, sender, make(chan struct{}, 32), n.cfg, "kumi-nagare/test", slog.New(slog.DiscardHandler))
+	loop, err := bootstrap.NewDispatchLoop(n.jobs, n.cipher, sender, make(chan struct{}, 32), n.cfg, "kumi-nagare/test", slog.New(slog.DiscardHandler))
 	if err != nil {
 		n.t.Fatal(err)
 	}
@@ -244,7 +263,7 @@ func (n *nagare) startDispatch(tenant tenancy.Tenant, ep *endpoint) (stop func()
 // startCleanup runs the cleanup of one tenant, which turns the pending deliveries past their window into dead ones.
 func (n *nagare) startCleanup(tenant tenancy.Tenant) {
 	n.t.Helper()
-	loop, err := bootstrap.NewCleanupLoop(n.db, n.cfg, slog.New(slog.DiscardHandler))
+	loop, err := bootstrap.NewCleanupLoop(n.jobs, n.cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		n.t.Fatal(err)
 	}

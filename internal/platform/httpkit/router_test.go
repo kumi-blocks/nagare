@@ -16,6 +16,7 @@ import (
 	"github.com/kumi-blocks/libs/kumi-ratelimit/go/ratelimit"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/authtest"
+	"github.com/kumi-blocks/libs/kumi-testkit/go/tenanttest"
 
 	"github.com/kumi-blocks/nagare/internal/platform/httpkit"
 )
@@ -60,7 +61,15 @@ func newRouter(t *testing.T, mode httpkit.DocsMode, rateLimit func(http.Handler)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver, err := tenancy.NewStaticResolver(tenancy.Config{Mode: tenancy.ModeShared, Tenants: tenantA + "=tenant_a," + tenantB + "=tenant_b"})
+	tenants := tenanttest.NewFixture("nagare", 0)
+	for _, raw := range []string{tenantA, tenantB} {
+		id, parseErr := ids.Parse(raw)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		tenants.AddTenant(tenancy.Tenant{ID: id})
+	}
+	resolver, err := tenants.BuildGate()
 	if err != nil {
 		t.Fatal(err)
 	}

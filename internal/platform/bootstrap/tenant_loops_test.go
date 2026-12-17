@@ -9,30 +9,21 @@ import (
 	"time"
 
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
+	tenantregistry "github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 )
 
-type fakeTenantLister struct {
-	mu      sync.Mutex
-	tenants []tenancy.Tenant
+func applyTenant(t *testing.T, reg *tenantregistry.Registry, status tenancy.Status) tenancy.Tenant {
+	t.Helper()
+	tenant := tenancy.Tenant{ID: ids.NewV7(), Status: status}
+	reg.Apply(tenantregistry.Record{TenantID: tenant.ID, Version: 1, Status: status, Products: map[string]tenancy.Entitlement{productName: {}}})
+	return tenant
 }
 
-func (f *fakeTenantLister) ListTenants(context.Context) ([]tenancy.Tenant, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]tenancy.Tenant(nil), f.tenants...), nil
-}
-
-func (f *fakeTenantLister) setTenants(tenants ...tenancy.Tenant) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.tenants = tenants
-}
-
-func TestTenantSupervisorStopsTheLoopsOfATenantThatLeavesTheRegistry(t *testing.T) {
-	kept := tenancy.Tenant{ID: ids.NewV7(), Resources: tenancy.Resources{Schema: "kept"}}
-	removed := tenancy.Tenant{ID: ids.NewV7(), Resources: tenancy.Resources{Schema: "removed"}}
-	lister := &fakeTenantLister{tenants: []tenancy.Tenant{kept, removed}}
+func TestTenantSupervisorRunsEveryRegisteredTenantUntilItLeavesTheRegistry(t *testing.T) {
+	reg := tenantregistry.New()
+	kept := applyTenant(t, reg, tenancy.StatusActive)
+	removed := applyTenant(t, reg, tenancy.StatusSuspended)
 	var running sync.Map
 	loop := TenantLoop{Name: "probe", Interval: 5 * time.Millisecond, Run: func(ctx context.Context) error {
 		tenant, _ := tenancy.FromContext(ctx)
@@ -40,7 +31,7 @@ func TestTenantSupervisorStopsTheLoopsOfATenantThatLeavesTheRegistry(t *testing.
 		counter.(*atomic.Int64).Add(1)
 		return nil
 	}}
-	supervisor := newTenantSupervisor(lister, []TenantLoop{loop}, 10*time.Millisecond, slog.New(slog.DiscardHandler))
+	supervisor := newTenantSupervisor(reg, []TenantLoop{loop}, 10*time.Millisecond, slog.New(slog.DiscardHandler))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -57,7 +48,7 @@ func TestTenantSupervisorStopsTheLoopsOfATenantThatLeavesTheRegistry(t *testing.
 		return counter.(*atomic.Int64).Load()
 	}
 	waitUntil(t, func() bool { return countRuns(kept.ID) > 0 && countRuns(removed.ID) > 0 })
-	lister.setTenants(kept)
+	reg.Remove(removed.ID)
 	time.Sleep(50 * time.Millisecond)
 	stoppedAt := countRuns(removed.ID)
 	keptAt := countRuns(kept.ID)

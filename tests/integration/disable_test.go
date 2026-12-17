@@ -22,7 +22,7 @@ func (n *nagare) getSubscription(tenant tenancy.Tenant, id string) httpapi.Subsc
 }
 
 func TestAnEndpointThatAnswersGoneIsDisabledAndTheTenantIsNotified(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_h")
+	tenant := newTenant()
 	n := startNagare(t)
 	gone, watcher := newEndpoint(t), newEndpoint(t)
 	gone.setMode(modeGone)
@@ -58,7 +58,7 @@ func TestAnEndpointThatAnswersGoneIsDisabledAndTheTenantIsNotified(t *testing.T)
 		t.Fatalf("reactivated = %+v", reactivated)
 	}
 	var failures int
-	queryAdmin(t, &failures, "SELECT consecutive_failures FROM tenant_h_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
+	queryAdmin(t, &failures, "SELECT consecutive_failures FROM nagare_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
 	if failures != 0 {
 		t.Errorf("consecutive failures = %d after reactivation, want 0", failures)
 	}
@@ -117,7 +117,7 @@ func checkDisabledRefusesRecovery(t *testing.T, n *nagare, tenant tenancy.Tenant
 }
 
 func TestFiveDaysOfFailuresDisableTheSubscriptionAndSilenceRestartsTheCount(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_i")
+	tenant := newTenant()
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	ep.setMode(modeDown)
@@ -127,22 +127,22 @@ func TestFiveDaysOfFailuresDisableTheSubscriptionAndSilenceRestartsTheCount(t *t
 	publish(t, tenant, event)
 	waitFor(t, "a failed attempt recorded", 20*time.Second, func() bool {
 		var failures int
-		queryAdmin(t, &failures, "SELECT consecutive_failures FROM tenant_i_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
+		queryAdmin(t, &failures, "SELECT consecutive_failures FROM nagare_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
 		return failures >= 1
 	})
 
-	execAdmin(t, `UPDATE tenant_i_nagare.subscriptions
+	execAdmin(t, `UPDATE nagare_nagare.subscriptions
 		SET failing_since = now() - interval '6 days', last_failure_at = now() - interval '25 hours' WHERE id = $1`, sub.Subscription.ID)
 	before := ep.countRequestsFor(event.id.String())
 	waitFor(t, "a failure after the silence", 20*time.Second, func() bool { return ep.countRequestsFor(event.id.String()) > before })
 	time.Sleep(200 * time.Millisecond)
 	var restarted bool
-	queryAdmin(t, &restarted, "SELECT failing_since > now() - interval '1 minute' FROM tenant_i_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
+	queryAdmin(t, &restarted, "SELECT failing_since > now() - interval '1 minute' FROM nagare_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
 	if status := n.getSubscription(tenant, sub.Subscription.ID).Status; status != "active" || !restarted {
 		t.Fatalf("after 25 h of silence: status %s, streak restarted %v; want active with a new streak", status, restarted)
 	}
 
-	execAdmin(t, `UPDATE tenant_i_nagare.subscriptions
+	execAdmin(t, `UPDATE nagare_nagare.subscriptions
 		SET failing_since = now() - interval '5 days 1 minute', last_failure_at = now() WHERE id = $1`, sub.Subscription.ID)
 	waitFor(t, "the subscription disabled", 20*time.Second, func() bool { return n.getSubscription(tenant, sub.Subscription.ID).Status == "disabled" })
 	if reason := n.getSubscription(tenant, sub.Subscription.ID).DisabledReason; reason != "failing" {

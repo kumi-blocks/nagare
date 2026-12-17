@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"testing"
 
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 	"github.com/kumi-blocks/libs/kumi-testkit/go"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/kafkatest"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/pgtest"
@@ -29,6 +31,9 @@ const (
 	vaultToken      = "nagare-test-root"
 	transitKey      = "nagare-webhook-secrets"
 	topicPartitions = 3
+	baseSchema      = "nagare"
+	jobsUser        = "nagare_jobs"
+	jobsPassword    = "nagare_jobs"
 )
 
 var (
@@ -36,6 +41,7 @@ var (
 	broker         *kafkatest.Broker
 	vaultAddress   string
 	appURL         string
+	jobsURL        string
 	adminURL       string
 	tenants        *tenanttest.Fixture
 	topics         = []string{"kura.transaction.v1", "kura.hold.v1"}
@@ -73,25 +79,52 @@ func setUp(ctx context.Context, teardown *testkit.Teardown) error {
 	if err = errors.Join(err, brokerErr, vaultErr); err != nil {
 		return err
 	}
-	if tenants, err = tenanttest.NewShared("tenant_a", "tenant_b", "tenant_c", "tenant_d", "tenant_e", "tenant_f",
-		"tenant_g", "tenant_h", "tenant_i", "tenant_j", "tenant_k"); err != nil {
+	if err = postgresServer.Exec(ctx, "CREATE ROLE "+jobsUser+" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '"+jobsPassword+"'"); err != nil {
 		return err
 	}
+	tenants = tenanttest.NewFixture("nagare", 0)
 	db, err := postgresServer.CreateDatabase(ctx, "nagare")
 	if err != nil {
 		return err
 	}
 	appURL, adminURL = db.AppURL, db.AdminURL
-	migrator, err := migrate.New(slog.New(slog.DiscardHandler), migrate.Options{
-		DatabaseURL: db.AdminURL,
-		AppRole:     pgtest.AppRole,
-		Source:      migrations.FS,
-		BaseSchemas: tenants.ListSchemas(),
-	})
+	if jobsURL, err = buildJobsURL(db.AppURL); err != nil {
+		return err
+	}
+	return migrateBase(ctx, baseSchema)
+}
+
+// migrateBase migrates the product's schemas under base, once for every tenant, as migrate up does.
+func migrateBase(ctx context.Context, base string) error {
+	migrator, err := newMigrator(pgtest.AppRole, jobsUser, base)
 	if err != nil {
 		return err
 	}
 	return migrator.Up(ctx)
+}
+
+func newMigrator(appRole, jobsRole, base string) (*migrate.Migrator, error) {
+	return migrate.New(slog.New(slog.DiscardHandler), migrate.Options{
+		DatabaseURL: adminURL,
+		AppRole:     appRole,
+		JobsRole:    jobsRole,
+		Source:      migrations.FS,
+		BaseSchema:  base,
+	})
+}
+
+func buildJobsURL(appURL string) (string, error) {
+	parsed, err := url.Parse(appURL)
+	if err != nil {
+		return "", err
+	}
+	parsed.User = url.UserPassword(jobsUser, jobsPassword)
+	return parsed.String(), nil
+}
+
+// newTenant registers a new active tenant with nagare: every tenant shares the product's schema.
+func newTenant() tenancy.Tenant {
+	return tenants.AddTenant(tenanttest.NewTenant())
 }
 
 func startVault(ctx context.Context, teardown *testkit.Teardown) (string, error) {
