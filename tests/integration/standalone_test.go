@@ -31,7 +31,8 @@ func TestABYOCInstallWithOneTenantFileDelivers(t *testing.T) {
 		t.Fatal(err)
 	}
 	solo := tenanttest.NewFixture("nagare", 0)
-	solo.AddTenantWith(tenanttest.NewTenant(), "kura")
+	// The other tests read the same topics from the start and retry an event of a tenant their registry does not know.
+	tenants.AddTenantWith(solo.AddTenantWith(tenanttest.NewTenant(), "kura"), "kura")
 	tenantsFile := filepath.Join(t.TempDir(), "tenants.json")
 	if err := solo.WriteFile(tenantsFile); err != nil {
 		t.Fatal(err)
