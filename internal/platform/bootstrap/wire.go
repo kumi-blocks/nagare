@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/kumi-blocks/libs/kumi-auth/go/accessaudit"
 	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
 	"github.com/kumi-blocks/libs/kumi-auth/go/rotation"
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys"
@@ -61,11 +62,11 @@ func Run(ctx context.Context, version string) error {
 		return err
 	}
 	defer dbs.close()
-	closeAPI, err := addComponents(a, cfg, tenants, dbs, checker, workers, version)
+	closeComponents, err := addComponents(a, cfg, tenants, dbs, checker, workers, version)
 	if err != nil {
 		return err
 	}
-	defer closeAPI()
+	defer closeComponents()
 	return a.Run(ctx)
 }
 
@@ -100,7 +101,7 @@ func openDatabases(ctx context.Context, a *app.App, cfg Config, needsAPI, needsJ
 
 func (d *databases) openJobs(ctx context.Context, a *app.App, cfg Config) error {
 	if cfg.JobsDatabaseURL == "" {
-		return errors.New("NAGARE_JOBS_DATABASE_URL is required to run the dispatch and cleanup workers")
+		return errors.New("NAGARE_JOBS_DATABASE_URL is required to run the dispatch, cleanup and relay workers")
 	}
 	if cfg.JobsDatabaseURL == cfg.Database.URL {
 		return errors.New("NAGARE_JOBS_DATABASE_URL must use a role of its own, not the one of DATABASE_URL")
@@ -147,7 +148,12 @@ func addComponents(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs
 	if !a.RunMode().RunsWorker() {
 		return closeAPI, nil
 	}
-	return closeAPI, addWorkers(a, cfg, tenants, dbs, cipher, policy, workers, version)
+	closeWorkers, err := addWorkers(a, cfg, tenants, dbs, cipher, policy, workers, version)
+	if err != nil {
+		closeAPI()
+		return func() {}, err
+	}
+	return func() { closeWorkers(); closeAPI() }, nil
 }
 
 func parseWorkerSelection(cfg Config, runsWorker bool) (Workers, error) {
@@ -215,12 +221,16 @@ func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgr
 	if err != nil {
 		return func() {}, err
 	}
+	recorder, err := addAccessRecorder(a, cfg)
+	if err != nil {
+		return func() {}, err
+	}
 	rateLimit, closeLimiter, err := NewRateLimit(cfg.RateLimit, a.Logger())
 	if err != nil {
 		return func() {}, err
 	}
 	router, err := NewAPIRouter(APIRouterConfig{
-		Routes: routes, Verifier: verifier, Resolver: gate, RateLimit: rateLimit, DocsMode: docsMode, Logger: a.Logger(),
+		Routes: routes, Verifier: verifier, Resolver: gate, RateLimit: rateLimit, AccessRecorder: recorder, DocsMode: docsMode, Logger: a.Logger(),
 	})
 	if err != nil {
 		closeLimiter()
@@ -230,41 +240,73 @@ func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgr
 	return closeLimiter, nil
 }
 
-func addWorkers(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) error {
+func addWorkers(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) (func(), error) {
+	closeWorkers := func() {}
 	if workers.Ingest && len(cfg.KafkaBrokers) == 0 {
-		return errors.New("KAFKA_BROKERS is required to run the ingest worker")
+		return closeWorkers, errors.New("KAFKA_BROKERS is required to run the ingest worker")
 	}
 	if workers.Ingest {
 		ingest, err := NewIngestConsumer(dbs.api, cfg, a.Logger())
 		if err != nil {
-			return err
+			return closeWorkers, err
 		}
 		a.AddWorker(ingest)
 	}
+	loops, err := buildTenantLoops(a, cfg, dbs, cipher, policy, workers, version)
+	if err != nil {
+		return closeWorkers, err
+	}
+	if workers.Relay {
+		producer, err := NewProducer(cfg.KafkaBrokers)
+		if err != nil {
+			return closeWorkers, err
+		}
+		closeWorkers = producer.Close
+		loops = append(loops, NewRelayLoop(dbs.jobs, producer, a.Logger()))
+	}
+	if len(loops) == 0 {
+		return closeWorkers, nil
+	}
+	a.AddWorker(newTenantSupervisor(tenants, loops, cfg.TenantScanInterval, a.Logger()))
+	return closeWorkers, nil
+}
+
+func buildTenantLoops(a *app.App, cfg Config, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) ([]TenantLoop, error) {
 	var loops []TenantLoop
 	if workers.Dispatch {
 		if cfg.DispatchConcurrency <= 0 {
-			return errors.New("NAGARE_DISPATCH_CONCURRENCY must be positive")
+			return nil, errors.New("NAGARE_DISPATCH_CONCURRENCY must be positive")
 		}
 		slots := make(chan struct{}, cfg.DispatchConcurrency)
 		loop, err := NewDispatchLoop(dbs.jobs, cipher, NewSender(policy, cfg), slots, cfg, "kumi-nagare/"+version, a.Logger())
 		if err != nil {
-			return err
+			return nil, err
 		}
 		loops = append(loops, loop)
 	}
 	if workers.Cleanup {
 		loop, err := NewCleanupLoop(dbs.jobs, cfg, a.Logger())
 		if err != nil {
-			return err
+			return nil, err
 		}
 		loops = append(loops, loop, NewRewrapLoop(dbs.jobs, cipher, cfg, a.Logger()))
 	}
-	if len(loops) == 0 {
-		return nil
+	return loops, nil
+}
+
+// addAccessRecorder records the accesses the read policy keeps as log records for the audit trail (ADR 23). With
+// AUDIT_ACCESS_READS=kiroku the policy is Kiroku's settings topic, whose watcher runs with the API and gates readiness.
+func addAccessRecorder(a *app.App, cfg Config) (*accessaudit.Recorder, error) {
+	source, watcher, err := accessaudit.NewSource(cfg.AccessAudit, cfg.KafkaBrokers, a.Logger())
+	if err != nil {
+		return nil, err
 	}
-	a.AddWorker(newTenantSupervisor(tenants, loops, cfg.TenantScanInterval, a.Logger()))
-	return nil
+	if watcher != nil {
+		a.AddAPI(watcher)
+		a.AddReadinessCheck(watcher.Name(), watcher.Ready)
+	}
+	a.Logger().Info("recording accesses for the audit trail", "access_reads", string(cfg.AccessAudit.AccessReads))
+	return accessaudit.NewRecorder(accessaudit.RecorderConfig{Product: productName, Source: source, Logger: a.Logger()})
 }
 
 func buildVerifier(cfg auth.Config, logger *slog.Logger) (*auth.Verifier, *auth.RemoteKeySet, error) {

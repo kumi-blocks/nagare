@@ -25,13 +25,14 @@ type RotateSecretOutput struct {
 type RotateSecret struct {
 	uow           domain.UnitOfWork
 	subscriptions domain.SubscriptionRepository
+	audit         domain.AuditTrail
 	cipher        domain.SecretCipher
 	clock         clock.Clock
 	random        io.Reader
 }
 
-func NewRotateSecret(uow domain.UnitOfWork, subscriptions domain.SubscriptionRepository, cipher domain.SecretCipher, c clock.Clock, random io.Reader) *RotateSecret {
-	return &RotateSecret{uow: uow, subscriptions: subscriptions, cipher: cipher, clock: c, random: random}
+func NewRotateSecret(uow domain.UnitOfWork, subscriptions domain.SubscriptionRepository, audit domain.AuditTrail, cipher domain.SecretCipher, c clock.Clock, random io.Reader) *RotateSecret {
+	return &RotateSecret{uow: uow, subscriptions: subscriptions, audit: audit, cipher: cipher, clock: c, random: random}
 }
 
 func (uc *RotateSecret) Execute(ctx context.Context, in RotateSecretInput) (out RotateSecretOutput, err error) {
@@ -58,11 +59,15 @@ func (uc *RotateSecret) Execute(ctx context.Context, in RotateSecretInput) (out 
 		if readErr != nil {
 			return readErr
 		}
-		rotation := domain.BuildRotation(current, domain.EncryptedSecret{Ciphertext: ciphertext}, in.Overlap, uc.clock.Now())
+		now := uc.clock.Now()
+		rotation := domain.BuildRotation(current, domain.EncryptedSecret{Ciphertext: ciphertext}, in.Overlap, now)
 		if rotation.Previous != nil {
 			out.PreviousSecretExpiresAt = rotation.Previous.ExpiresAt
 		}
-		return uc.subscriptions.SaveRotation(ctx, in.SubscriptionID, rotation)
+		if saveErr := uc.subscriptions.SaveRotation(ctx, in.SubscriptionID, rotation); saveErr != nil {
+			return saveErr
+		}
+		return uc.audit.RecordAudit(ctx, domain.NewSecretRotatedAudit(in.SubscriptionID, in.Overlap, now))
 	})
 	if err != nil {
 		return RotateSecretOutput{}, err

@@ -17,13 +17,14 @@ type UpdateSubscriptionInput struct {
 type UpdateSubscription struct {
 	uow           domain.UnitOfWork
 	subscriptions domain.SubscriptionRepository
+	audit         domain.AuditTrail
 	guard         domain.URLGuard
 	catalog       domain.Catalog
 	clock         clock.Clock
 }
 
-func NewUpdateSubscription(uow domain.UnitOfWork, subscriptions domain.SubscriptionRepository, guard domain.URLGuard, catalog domain.Catalog, c clock.Clock) *UpdateSubscription {
-	return &UpdateSubscription{uow: uow, subscriptions: subscriptions, guard: guard, catalog: catalog, clock: c}
+func NewUpdateSubscription(uow domain.UnitOfWork, subscriptions domain.SubscriptionRepository, audit domain.AuditTrail, guard domain.URLGuard, catalog domain.Catalog, c clock.Clock) *UpdateSubscription {
+	return &UpdateSubscription{uow: uow, subscriptions: subscriptions, audit: audit, guard: guard, catalog: catalog, clock: c}
 }
 
 func (uc *UpdateSubscription) Execute(ctx context.Context, in UpdateSubscriptionInput) (out domain.Subscription, err error) {
@@ -45,12 +46,16 @@ func (uc *UpdateSubscription) Execute(ctx context.Context, in UpdateSubscription
 		if lockErr != nil {
 			return lockErr
 		}
-		changed, modified := current.ApplyChange(in.Change, uc.clock.Now())
+		now := uc.clock.Now()
+		changed, modified := current.ApplyChange(in.Change, now)
 		out = changed
 		if !modified {
 			return nil
 		}
-		return uc.subscriptions.UpdateSubscription(ctx, changed)
+		if updateErr := uc.subscriptions.UpdateSubscription(ctx, changed); updateErr != nil {
+			return updateErr
+		}
+		return uc.audit.RecordAudit(ctx, domain.NewSubscriptionUpdatedAudit(current, changed, now))
 	})
 	return out, err
 }

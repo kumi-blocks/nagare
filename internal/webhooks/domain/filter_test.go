@@ -66,7 +66,7 @@ func TestCatalogRefusesFiltersThatMatchNothing(t *testing.T) {
 	if e, isErr := errs.As(catalog.CheckFilters(unknown)); !isErr || e.Code() != ErrUnknownEventType.Code {
 		t.Errorf("unknown filter: want %s", ErrUnknownEventType.Code)
 	}
-	if want := []string{"kura.hold.v1", "kura.transaction.v1"}; !slices.Equal(catalog.ListTopics(), want) {
+	if want := []string{"kiroku.checkpoint.v1", "kiroku.entry.v1", "kura.hold.v1", "kura.transaction.v1"}; !slices.Equal(catalog.ListTopics(), want) {
 		t.Errorf("topics = %v, want %v", catalog.ListTopics(), want)
 	}
 }

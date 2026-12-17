@@ -24,7 +24,7 @@ type TenantLoop struct {
 	Run      func(ctx context.Context) error
 }
 
-// tenantSupervisor runs the dispatch and cleanup loops once per tenant of the tenant registry, in any status: a
+// tenantSupervisor runs the dispatch, cleanup and relay loops once per tenant of the tenant registry, in any status: a
 // suspended tenant still has deliveries to finish (ADR 21 section 3). It starts them for every tenant that shows up in
 // the registry later, so a new tenant gets its webhooks without a restart, and stops them for a tenant that leaves it.
 type tenantSupervisor struct {

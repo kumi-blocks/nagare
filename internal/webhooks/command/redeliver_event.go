@@ -49,7 +49,10 @@ func (uc *RedeliverEvent) Execute(ctx context.Context, in RedeliverEventInput) (
 		if redeliverErr != nil {
 			return redeliverErr
 		}
-		return uc.deps.Deliveries.CloseCircuit(ctx, sub.ID)
+		if closeErr := uc.deps.Deliveries.CloseCircuit(ctx, sub.ID); closeErr != nil {
+			return closeErr
+		}
+		return uc.deps.Audit.RecordAudit(ctx, domain.NewEventRedeliveredAudit(out, now))
 	})
 	return out, err
 }

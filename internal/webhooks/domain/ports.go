@@ -12,6 +12,12 @@ type UnitOfWork interface {
 	RunInTx(ctx context.Context, fn func(ctx context.Context) error) error
 }
 
+// AuditTrail writes an audit fact in the transaction of the change it records, so both commit or neither does; it
+// refuses a call outside UnitOfWork.RunInTx.
+type AuditTrail interface {
+	RecordAudit(ctx context.Context, record AuditRecord) error
+}
+
 type SubscriptionRepository interface {
 	// CountSubscriptionsForUpdate serializes the creations of a tenant and counts its subscriptions.
 	CountSubscriptionsForUpdate(ctx context.Context) (int, error)

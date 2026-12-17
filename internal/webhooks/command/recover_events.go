@@ -16,6 +16,7 @@ type EventDeliveryDeps struct {
 	Subscriptions domain.SubscriptionRepository
 	Deliveries    domain.DeliveryRepository
 	Events        domain.EventReader
+	Audit         domain.AuditTrail
 	IDs           *ids.Generator
 	Clock         clock.Clock
 	MaxAge        time.Duration
@@ -77,11 +78,16 @@ func (uc *RecoverEvents) Execute(ctx context.Context, in RecoverEventsInput) (ou
 			deliveries = append(deliveries, domain.NewDelivery(id, sub.ID, event, now, uc.deps.MaxAge))
 		}
 		recovered, requeueErr := uc.deps.Deliveries.RequeueEventDeliveries(ctx, deliveries)
-		if requeueErr != nil || recovered == 0 {
+		if requeueErr != nil {
 			return requeueErr
 		}
 		out.Recovered = recovered
-		return uc.deps.Deliveries.CloseCircuit(ctx, sub.ID)
+		if recovered > 0 {
+			if closeErr := uc.deps.Deliveries.CloseCircuit(ctx, sub.ID); closeErr != nil {
+				return closeErr
+			}
+		}
+		return uc.deps.Audit.RecordAudit(ctx, domain.NewRecoverRequestedAudit(sub.ID, in.Since, in.Until, out, now))
 	})
 	return out, err
 }

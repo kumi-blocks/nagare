@@ -20,12 +20,13 @@ const (
 )
 
 type APIRouterConfig struct {
-	Routes    *httpapi.WebhookRoutes
-	Verifier  *auth.Verifier
-	Resolver  tenancy.Resolver
-	RateLimit func(http.Handler) http.Handler
-	DocsMode  httpkit.DocsMode
-	Logger    *slog.Logger
+	Routes         *httpapi.WebhookRoutes
+	Verifier       *auth.Verifier
+	Resolver       tenancy.Resolver
+	RateLimit      func(http.Handler) http.Handler
+	AccessRecorder auth.AccessRecorder
+	DocsMode       httpkit.DocsMode
+	Logger         *slog.Logger
 }
 
 // NewAPIRouter serves the operations of the generated spec: the route policy, the docs page and the routes all come
@@ -36,16 +37,17 @@ func NewAPIRouter(cfg APIRouterConfig) (*http.ServeMux, error) {
 		return nil, fmt.Errorf("export the OpenAPI document: %w", err)
 	}
 	return httpkit.NewRouter(httpkit.RouterConfig{
-		Spec:      spec,
-		Register:  func(mux humago.Mux) { httpapi.NewAPI(mux, cfg.Routes) },
-		Prefix:    httpapi.RoutePrefix,
-		Scheme:    httpapi.SecurityScheme,
-		Title:     apiTitle,
-		Verifier:  cfg.Verifier,
-		Resolver:  cfg.Resolver,
-		RateLimit: cfg.RateLimit,
-		DocsMode:  cfg.DocsMode,
-		Logger:    cfg.Logger,
+		Spec:           spec,
+		Register:       func(mux humago.Mux) { httpapi.NewAPI(mux, cfg.Routes) },
+		Prefix:         httpapi.RoutePrefix,
+		Scheme:         httpapi.SecurityScheme,
+		Title:          apiTitle,
+		Verifier:       cfg.Verifier,
+		Resolver:       cfg.Resolver,
+		RateLimit:      cfg.RateLimit,
+		AccessRecorder: cfg.AccessRecorder,
+		DocsMode:       cfg.DocsMode,
+		Logger:         cfg.Logger,
 	})
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 	"github.com/kumi-blocks/libs/kumi-openapi/go/apierr"
 	"github.com/kumi-blocks/libs/kumi-ratelimit/go/ratelimit"
@@ -57,6 +58,11 @@ func registerThings(mux humago.Mux) huma.API {
 
 func newRouter(t *testing.T, mode httpkit.DocsMode, rateLimit func(http.Handler) http.Handler) http.Handler {
 	t.Helper()
+	return newRecordingRouter(t, mode, rateLimit, nil)
+}
+
+func newRecordingRouter(t *testing.T, mode httpkit.DocsMode, rateLimit func(http.Handler) http.Handler, recorder auth.AccessRecorder) http.Handler {
+	t.Helper()
 	spec, err := registerThings(http.NewServeMux()).OpenAPI().YAML()
 	if err != nil {
 		t.Fatal(err)
@@ -74,16 +80,17 @@ func newRouter(t *testing.T, mode httpkit.DocsMode, rateLimit func(http.Handler)
 		t.Fatal(err)
 	}
 	router, err := httpkit.NewRouter(httpkit.RouterConfig{
-		Spec:      spec,
-		Register:  func(mux humago.Mux) { registerThings(mux) },
-		Prefix:    "/nagare/v1",
-		Scheme:    "bearerAuth",
-		Title:     "Things",
-		Verifier:  authtest.NewVerifier(),
-		Resolver:  resolver,
-		RateLimit: rateLimit,
-		DocsMode:  mode,
-		Logger:    slog.New(slog.DiscardHandler),
+		Spec:           spec,
+		Register:       func(mux humago.Mux) { registerThings(mux) },
+		Prefix:         "/nagare/v1",
+		Scheme:         "bearerAuth",
+		Title:          "Things",
+		Verifier:       authtest.NewVerifier(),
+		Resolver:       resolver,
+		RateLimit:      rateLimit,
+		AccessRecorder: recorder,
+		DocsMode:       mode,
+		Logger:         slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -134,6 +141,32 @@ func TestTheRateLimitAnswers429PerTenantAfterTheScope(t *testing.T) {
 	}
 	if other := send(t, router, thingsPath, tenantB, readScope); other.Code != http.StatusOK {
 		t.Fatalf("another tenant shares the bucket: %d", other.Code)
+	}
+}
+
+type accessLog struct {
+	accesses []auth.Access
+}
+
+func (l *accessLog) RecordAccess(_ context.Context, a auth.Access) {
+	l.accesses = append(l.accesses, a)
+}
+
+func TestTheAccessRecorderSeesEveryRequestWithAVerifiedToken(t *testing.T) {
+	log := &accessLog{}
+	router := newRecordingRouter(t, httpkit.DocsOff, nil, log)
+	send(t, router, thingsPath, tenantA, readScope)
+	send(t, router, thingsPath, tenantA, "other:scope:read")
+	send(t, router, thingsPath, "")
+	if len(log.accesses) != 2 {
+		t.Fatalf("accesses = %+v, want the read and the scope denial", log.accesses)
+	}
+	read, denied := log.accesses[0], log.accesses[1]
+	if read.Status != http.StatusOK || read.Route.OperationID != "listThings" || read.Claims.TenantID.String() != tenantA {
+		t.Errorf("read = %+v", read)
+	}
+	if denied.Status != http.StatusForbidden {
+		t.Errorf("denial = %+v", denied)
 	}
 }
 

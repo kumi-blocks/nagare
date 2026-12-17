@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kumi-blocks/libs/kumi-auth/go/accessaudit"
 	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
 	"github.com/kumi-blocks/libs/kumi-license/go/license"
 	"github.com/kumi-blocks/libs/kumi-ratelimit/go/ratelimit"
@@ -19,7 +20,7 @@ type Config struct {
 	KafkaBrokers []string `env:"KAFKA_BROKERS"`
 	// KafkaGroupSuffix keeps a developer's local run out of the deployed service's consumer groups.
 	KafkaGroupSuffix string   `env:"KAFKA_GROUP_SUFFIX"`
-	Workers          []string `env:"NAGARE_WORKERS" envDefault:"ingest,dispatch,cleanup"`
+	Workers          []string `env:"NAGARE_WORKERS" envDefault:"ingest,dispatch,cleanup,relay"`
 	Database         postgres.Config
 	// Schema is the base of the product's schema, <base>_nagare; every tenant shares it under row level security (ADR 21).
 	Schema    string `env:"DATABASE_SCHEMA" envDefault:"nagare"`
@@ -27,6 +28,8 @@ type Config struct {
 	Auth      auth.Config
 	RateLimit ratelimit.Config
 	License   license.Config
+	// AccessAudit is where the policy of which reads go to the audit trail comes from; off by default (ADR 23).
+	AccessAudit accessaudit.Config
 	// APIDocsMode is protected (token required, the SaaS default), public or off.
 	APIDocsMode         string   `env:"API_DOCS_MODE" envDefault:"protected"`
 	AuthRotationBrokers []string `env:"AUTH_ROTATION_BROKERS"`
@@ -55,7 +58,7 @@ type Config struct {
 	MaxSubscriptions int           `env:"NAGARE_MAX_SUBSCRIPTIONS" envDefault:"20"`
 	// TenantScanInterval is how often the dispatch and cleanup read the tenant registry for tenants that came or left.
 	TenantScanInterval time.Duration `env:"NAGARE_TENANT_SCAN_INTERVAL" envDefault:"5s"`
-	// JobsDatabaseURL is the role of the workers that go through every tenant (dispatch, cleanup). It is required for
+	// JobsDatabaseURL is the role of the workers that go through every tenant (dispatch, cleanup, relay). It is required for
 	// them and is never the API's role: RLS holds it to one tenant per transaction like the API (ADR 07).
 	JobsDatabaseURL string `env:"NAGARE_JOBS_DATABASE_URL"`
 }

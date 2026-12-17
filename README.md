@@ -5,7 +5,7 @@ Binário do Nagare, o hub de streaming da plataforma. Nesta primeira versão ele
 | Deployment | `RUN_MODE` | O que roda |
 |---|---|---|
 | `platform-nagare-api` | `api` | `/nagare/v1/event-types`, `/nagare/v1/subscriptions` e as entregas |
-| `platform-nagare-delivery-worker` | `worker`, `NAGARE_WORKERS=ingest,dispatch,cleanup` | consumo dos tópicos do Kura, despacho por tenant e limpeza |
+| `platform-nagare-delivery-worker` | `worker`, `NAGARE_WORKERS=ingest,dispatch,cleanup,relay` | consumo dos tópicos do Kura e do Kiroku, despacho por tenant, limpeza e o relay do outbox do próprio Nagare |
 
 `RUN_MODE=all` roda API e workers no mesmo processo (dev e BYOC pequeno).
 
@@ -52,10 +52,11 @@ As chaves confiáveis vêm do binário. Enquanto a chave do Kanri não está no 
 
 | Variável | Padrão | Para |
 |---|---|---|
-| `NAGARE_WORKERS` | `ingest,dispatch,cleanup` | workers deste processo |
+| `NAGARE_WORKERS` | `ingest,dispatch,cleanup,relay` | workers deste processo |
+| `KAFKA_BROKERS` | | obrigatória nos workers `ingest` e `relay`, separada por vírgula |
 | `DATABASE_SCHEMA` | `nagare` | base do schema do produto: as tabelas ficam em `<base>_nagare`, uma vez para todos os tenants (ADR 21). O `migrate` e o processo leem a mesma variável |
 | `DATABASE_APP_ROLE` | | para o `migrate`: role de `DATABASE_URL`, que recebe os `GRANT`. Superuser, `BYPASSRLS` ou herdeiro do dono das tabelas é recusado |
-| `NAGARE_JOBS_DATABASE_URL` | | workers `dispatch` e `cleanup`: role próprio dos jobs que passam por todos os tenants, obrigatório para eles e diferente do `DATABASE_URL`. Também sem `BYPASSRLS`: cada transação abre no tenant da vez (ADR 07) |
+| `NAGARE_JOBS_DATABASE_URL` | | workers `dispatch`, `cleanup` e `relay`: role próprio dos jobs que passam por todos os tenants, obrigatório para eles e diferente do `DATABASE_URL`. Também sem `BYPASSRLS`: cada transação abre no tenant da vez (ADR 07) |
 | `DATABASE_JOBS_ROLE` | | para o `migrate`: role de `NAGARE_JOBS_DATABASE_URL`, que recebe os mesmos `GRANT` e passa pela mesma recusa |
 | `KEYS_PROVIDER` | | obrigatória: `vault`, `local` ou `aws` (README do `kumi-keys`) |
 | `KEYS_CIPHER_KEY` | `nagare-webhook-secrets` | chave que embrulha as DEKs. No Vault, a chave Transit precisa de `derived=true` |
@@ -79,6 +80,15 @@ As chaves confiáveis vêm do binário. Enquanto a chave do Kanri não está no 
 | `RATELIMIT_BACKEND` | `memory` | `memory` (por réplica) ou `valkey` (exato, SaaS) |
 | `RATELIMIT_DEFAULT_RPS`, `RATELIMIT_DEFAULT_BURST` | sem limite | taxa de todo tenant até o registro do tenant ter `rate` |
 | `RATELIMIT_VALKEY_*` | | endereço e credenciais do Valkey |
+| `AUDIT_ACCESS_READS` | `off` | quais leituras com sucesso vão para a trilha: `kiroku` (política do tenant lida de `AUDIT_SETTINGS_TOPIC` em `KAFKA_BROKERS`), `off`, `sensitive` ou `all`. Negações (403, 429) vão sempre |
+| `AUDIT_SETTINGS_TOPIC`, `AUDIT_DEFAULT_READS` | `kiroku.settings.v1`, `sensitive` | tópico das configurações do Kiroku e a política do tenant sem registro, com `AUDIT_ACCESS_READS=kiroku` |
+
+## Trilha de auditoria (ADR 23)
+
+- **Fatos:** cada mudança de assinatura grava, na mesma transação, um `nagare.audit.recorded.v1` no `outbox` do Nagare: assinatura criada, alterada, apagada, segredo rotacionado, `recover` (com `since` e `until`), `replays`, `retry` de entrega, `redeliver` de evento e a desativação pelo despacho. O ator vai em `ce_actorid`/`ce_actortype`: o usuário ou app do token, ou `system`/`nagare` na desativação. Os `details` levam filtros, status, contagens e só o host do endpoint: nunca o segredo nem a URL inteira.
+- **Relay:** o worker `relay` publica o outbox de cada tenant, com o role de jobs e um produtor idempotente, no tópico `nagare.audit.v1`. O Nagare não cria tópicos: o deploy cria `nagare.audit.v1` com 3 partições, `cleanup.policy=delete` e retenção de 7 dias (`auditfact.BuildTopicConfig("nagare")`), como faz com os tópicos do Kura. Sem o tópico, a publicação falha e a mensagem fica no outbox até ele existir.
+- **Acessos:** o middleware do `kumi-auth` entrega cada requisição com token verificado ao `Recorder` do `accessaudit` (produto `nagare`). `GET /nagare/v1/events` e `GET /nagare/v1/events/{event_id}` são `x-kumi-audit: sensitive`, porque devolvem os dados dos eventos do cliente.
+- **Kiroku no catálogo:** `kiroku.entry.recorded.v1` (`kiroku.entry.v1`) e `kiroku.checkpoint.signed.v1` (`kiroku.checkpoint.v1`) são assinados como qualquer evento, por webhook ou pull.
 
 ## Tenants e dados (ADR 13, ADR 21)
 
@@ -86,7 +96,7 @@ Os tenants vêm só do registro do Kanri na `kumi-tenancy`: `TENANCY_FEED=kafka`
 
 - **API:** o registro admite o tenant de cada requisição: desconhecido, `provisioning`, `suspended` ou `closed` → 401 `KUMI-0013`; sem o produto `nagare` → 403 `KUMI-0003`; `usage_blocked` → 403 `KUMI-0016`.
 - **Ingestão:** o tenant é o `tid` do envelope, sem consulta ao registro: um evento escrito antes de uma suspensão é processado.
-- **Despacho e limpeza:** um loop por tenant do registro, em qualquer estado, até o tenant sair do registro. Rodam com o role de `NAGARE_JOBS_DATABASE_URL`.
+- **Despacho, limpeza e relay:** um loop por tenant do registro, em qualquer estado, até o tenant sair do registro. Rodam com o role de `NAGARE_JOBS_DATABASE_URL`.
 
 Todos os tenants ficam nas mesmas tabelas de `<DATABASE_SCHEMA>_nagare`. Quem separa é o RLS: toda tabela com `tenant_id` tem `FORCE ROW LEVEL SECURITY` e a política `tenant_id = NULLIF(current_setting('kumi.tenant_id', true), '')::uuid`, então uma transação sem tenant não vê nem grava nada. Um tenant novo não exige nada no Nagare. Em `KUMI_ENV=local`, `make run` lê o `config/tenants.json` do repositório (`KUMI_CONFIG_DIR`); no ambiente de dev, o arquivo montado em `/etc/kumi/tenancy/tenants.json`.
 
