@@ -7,18 +7,52 @@ import (
 
 	"github.com/kumi-blocks/libs/kumi-core/go/errs"
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
+	tenantsrest "github.com/kumi-blocks/libs/kumi-hashira-client/go/tenants/v1/rest"
 	"github.com/kumi-blocks/libs/kumi-runtime/go/app"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/hashira"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/provisioning"
+	tenantregistry "github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
-	tenantsrest "github.com/kumi-blocks/libs/kumi-hashira-client/go/tenants/v1/rest"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/kumi-blocks/nagare/internal/platform/provision"
 	"github.com/kumi-blocks/nagare/internal/platform/registry"
 )
 
-const hashiraBlock = "nagare"
+const (
+	hashiraBlock  = "nagare"
+	tenantProduct = "nagare"
+)
+
+// buildTenantAdmission puts the tenant registry in front of the request resolver when TENANCY_FEED is set (ADR 13):
+// the registry admits the tenant, the resolver still gives its schema. The event ingest keeps the plain resolver.
+func buildTenantAdmission(cfg Config, resolver tenancy.Resolver, logger *slog.Logger) (tenancy.Resolver, tenantregistry.Feed, error) {
+	if !cfg.Registry.Enabled() {
+		logger.Warn("tenant registry is off, set TENANCY_FEED to kafka or file")
+		return resolver, nil, nil
+	}
+	reg := tenantregistry.New()
+	feed, err := tenantregistry.NewFeed(cfg.Registry, reg, cfg.KafkaBrokers, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	gate, err := tenantregistry.NewGate(reg, tenantProduct, resolver)
+	if err != nil {
+		return nil, nil, err
+	}
+	logger.Info("admitting tenants by the tenant registry", "feed", cfg.Registry.Feed, "product", tenantProduct)
+	return gate, feed, nil
+}
+
+func addTenantAdmission(a *app.App, cfg Config, resolver tenancy.Resolver) (tenancy.Resolver, error) {
+	admitted, feed, err := buildTenantAdmission(cfg, resolver, a.Logger())
+	if err != nil || feed == nil {
+		return admitted, err
+	}
+	a.AddAPI(feed)
+	a.AddReadinessCheck("tenant-registry", feed.Ready)
+	return admitted, nil
+}
 
 // buildResolver resolves request and event tenants from static config or from Hashira (TENANCY_SOURCE).
 func buildResolver(cfg Config, logger *slog.Logger) (tenancy.Resolver, error) {

@@ -59,6 +59,10 @@ O contrato mora aqui (ADR-0009): `api/openapi/nagare-webhooks.v1.yaml` e `api/er
 | `NAGARE_RETENTION` | `720h` | idade em que eventos e entregas são apagados |
 | `NAGARE_PROVISIONER_DATABASE_URL` | | role que cria schemas, só no provisioner |
 
+## Registro de tenants do Kanri (KUM-119, ADR 13)
+
+Com `TENANCY_FEED=kafka` (tópico `kanri.tenant.v1`) ou `TENANCY_FEED=file` (`tenants.json` do BYOC), a API admite o tenant de cada requisição pelo registro da `kumi-tenancy`: desconhecido, `provisioning`, `suspended` ou `closed` → 401 `KUMI-0013`; sem o produto `nagare` → 403 `KUMI-0003`; `usage_blocked` → 403 `KUMI-0016`. O `/readyz` espera a carga (`tenant-registry`). O resolver de `TENANCY_SOURCE` continua dando o schema, e a ingestão de eventos não passa pelo registro. Com `TENANCY_FEED` vazio o registro fica desligado (transição). Variáveis no README da `kumi-tenancy`.
+
 ## Testes
 
 `make test-integration` sobe Postgres, Redpanda e Vault com testcontainers e um endpoint de cliente falso com TLS. Os testes conferem que cada evento chega uma vez durante e depois de uma queda do endpoint, que a assinatura verifica, que o circuito limita as tentativas, que retry e replay trazem de volta as entregas mortas e que um worker morto no meio do envio reenvia com o mesmo `webhook-id`. Também conferem que o rewrap move um segredo `vault:v1:` para o envelope `kk1.vault.` sem quebrar a assinatura das entregas.

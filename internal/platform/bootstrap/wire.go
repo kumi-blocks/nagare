@@ -145,7 +145,11 @@ func buildLegacyReaders(cfg Config) (map[string]keyport.LegacyReader, error) {
 }
 
 func addAPI(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, cipher domain.SecretCipher, guard domain.URLGuard) error {
-	authenticate, keys, err := buildAuthentication(cfg.Auth, resolver, a.Logger())
+	admitted, err := addTenantAdmission(a, cfg, resolver)
+	if err != nil {
+		return err
+	}
+	authenticate, keys, err := buildAuthentication(cfg.Auth, admitted, a.Logger())
 	if err != nil {
 		return err
 	}
