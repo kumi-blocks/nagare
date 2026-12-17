@@ -19,6 +19,12 @@ types:
   - type: kura.hold.expired.v1
     topic: kura.hold.v1
     description: A hold expired and released its funds. `data` is the hold, with `cancel_reason` `expired`.
+  - type: kiroku.entry.recorded.v1
+    topic: kiroku.entry.v1
+    description: An audit trail entry. `data` is the entry as `GET /kiroku/v1/entries/{entry_id}` returns it.
+  - type: kiroku.checkpoint.signed.v1
+    topic: kiroku.checkpoint.v1
+    description: A signed daily checkpoint of the tenant's audit trail. `data` is the checkpoint.
   - type: nagare.subscription.disabled.v1
     origin: nagare
     description: Nagare disabled a subscription after a 410 Gone or 5 days of failures. `data` is the subscription, with `disabled_reason`.

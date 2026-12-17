@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/kumi-blocks/libs/kumi-auth/go/accessaudit"
 	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
 	"github.com/kumi-blocks/libs/kumi-auth/go/rotation"
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys"
@@ -220,12 +221,16 @@ func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgr
 	if err != nil {
 		return func() {}, err
 	}
+	recorder, err := addAccessRecorder(a, cfg)
+	if err != nil {
+		return func() {}, err
+	}
 	rateLimit, closeLimiter, err := NewRateLimit(cfg.RateLimit, a.Logger())
 	if err != nil {
 		return func() {}, err
 	}
 	router, err := NewAPIRouter(APIRouterConfig{
-		Routes: routes, Verifier: verifier, Resolver: gate, RateLimit: rateLimit, DocsMode: docsMode, Logger: a.Logger(),
+		Routes: routes, Verifier: verifier, Resolver: gate, RateLimit: rateLimit, AccessRecorder: recorder, DocsMode: docsMode, Logger: a.Logger(),
 	})
 	if err != nil {
 		closeLimiter()
@@ -287,6 +292,21 @@ func buildTenantLoops(a *app.App, cfg Config, dbs databases, cipher domain.Secre
 		loops = append(loops, loop, NewRewrapLoop(dbs.jobs, cipher, cfg, a.Logger()))
 	}
 	return loops, nil
+}
+
+// addAccessRecorder records the accesses the read policy keeps as log records for the audit trail (ADR 23). With
+// AUDIT_ACCESS_READS=kiroku the policy is Kiroku's settings topic, whose watcher runs with the API and gates readiness.
+func addAccessRecorder(a *app.App, cfg Config) (*accessaudit.Recorder, error) {
+	source, watcher, err := accessaudit.NewSource(cfg.AccessAudit, cfg.KafkaBrokers, a.Logger())
+	if err != nil {
+		return nil, err
+	}
+	if watcher != nil {
+		a.AddAPI(watcher)
+		a.AddReadinessCheck(watcher.Name(), watcher.Ready)
+	}
+	a.Logger().Info("recording accesses for the audit trail", "access_reads", string(cfg.AccessAudit.AccessReads))
+	return accessaudit.NewRecorder(accessaudit.RecorderConfig{Product: productName, Source: source, Logger: a.Logger()})
 }
 
 func buildVerifier(cfg auth.Config, logger *slog.Logger) (*auth.Verifier, *auth.RemoteKeySet, error) {

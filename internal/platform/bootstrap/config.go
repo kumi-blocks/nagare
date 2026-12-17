@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kumi-blocks/libs/kumi-auth/go/accessaudit"
 	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
 	"github.com/kumi-blocks/libs/kumi-license/go/license"
 	"github.com/kumi-blocks/libs/kumi-ratelimit/go/ratelimit"
@@ -27,6 +28,8 @@ type Config struct {
 	Auth      auth.Config
 	RateLimit ratelimit.Config
 	License   license.Config
+	// AccessAudit is where the policy of which reads go to the audit trail comes from; off by default (ADR 23).
+	AccessAudit accessaudit.Config
 	// APIDocsMode is protected (token required, the SaaS default), public or off.
 	APIDocsMode         string   `env:"API_DOCS_MODE" envDefault:"protected"`
 	AuthRotationBrokers []string `env:"AUTH_ROTATION_BROKERS"`

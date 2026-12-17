@@ -81,6 +81,22 @@ func TestRoutePolicyComesFromTheGeneratedSpec(t *testing.T) {
 	}
 }
 
+// TestOnlyTheEventReadsAreSensitive keeps the reads that answer customer data in the audit trail under the tenant's
+// sensitive policy (ADR 23): the events carry the payloads of the other products.
+func TestOnlyTheEventReadsAreSensitive(t *testing.T) {
+	policy, err := auth.NewRoutePolicyFromOpenAPI(exportTestSpec(t), SecurityScheme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sensitive := []string{"GET /nagare/v1/events", "GET /nagare/v1/events/{event_id}"}
+	for _, pattern := range policy.ListPatterns() {
+		route, ok := policy.ReadRoute(pattern)
+		if !ok || route.Sensitive != slices.Contains(sensitive, pattern) {
+			t.Errorf("%s: sensitive = %v", pattern, route.Sensitive)
+		}
+	}
+}
+
 type specOperation struct {
 	Surface string   `yaml:"x-kumi-surface"`
 	Codes   []string `yaml:"x-kumi-error-codes"`

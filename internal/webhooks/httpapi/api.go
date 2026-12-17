@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
 	"github.com/kumi-blocks/libs/kumi-core/go/errs"
 	"github.com/kumi-blocks/libs/kumi-openapi/go/apierr"
 	"go.opentelemetry.io/otel"
@@ -24,6 +25,7 @@ const (
 	surfaceKey     = "x-kumi-surface"
 	surfaceQuery   = "query"
 	surfaceWrite   = "write"
+	auditKey       = "x-kumi-audit"
 )
 
 var webhooksTracer = otel.Tracer("github.com/kumi-blocks/nagare/internal/webhooks/httpapi")
@@ -197,8 +199,8 @@ func (h *WebhookRoutes) Register(api huma.API) {
 			"again is safe. Up to 10 000 events per call: while `has_more`, call again with `since` = `next_since`. A disabled "+
 			"subscription is `409` `NAGARE-0006`: set it `active` first.",
 		http.StatusAccepted, errs.NotFound, errcodes.SubscriptionDisabled), h.recoverEvents)
-	register(api, h, defineQuery("listEvents", "/events", "Read the events of the tenant after a cursor", "events", scopeEventsRead, errs.InvalidCursor, errcodes.CursorExpired), h.listEvents)
-	register(api, h, defineQuery("getEvent", "/events/{event_id}", "Get a retained event", "events", scopeEventsRead, errs.NotFound), h.getEvent)
+	register(api, h, markSensitive(defineQuery("listEvents", "/events", "Read the events of the tenant after a cursor", "events", scopeEventsRead, errs.InvalidCursor, errcodes.CursorExpired)), h.listEvents)
+	register(api, h, markSensitive(defineQuery("getEvent", "/events/{event_id}", "Get a retained event", "events", scopeEventsRead, errs.NotFound)), h.getEvent)
 	register(api, h, defineCommand(http.MethodPost, "redeliverEvent", "/events/{event_id}/redeliver", "Send one event again to a subscription", "events", scopeDeliveriesWrite,
 		"Creates the delivery of a retained event, or sends the existing one again with the same `webhook-id`: a `delivered` or "+
 			"`dead` one goes back to `pending` with its attempts and expiry reset, a `pending` one is moved to now. The "+
@@ -235,6 +237,13 @@ func buildOperation(method, id, path, summary, description, tag, scope, surface 
 		Security:      []map[string][]string{{SecurityScheme: {scope}}},
 		Extensions:    map[string]any{surfaceKey: surface},
 	}, declared...)
+}
+
+// markSensitive puts a read in the audit trail under the tenant's sensitive policy: the events carry customer data
+// (ADR 23).
+func markSensitive(op huma.Operation) huma.Operation {
+	op.Extensions[auditKey] = auth.AuditSensitive
+	return op
 }
 
 // requireActiveLicense documents KUMI-0017 on op and refuses op while the license is expired, so a route cannot

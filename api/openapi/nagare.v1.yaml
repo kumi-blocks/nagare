@@ -956,6 +956,7 @@ paths:
       summary: Read the events of the tenant after a cursor
       tags:
         - events
+      x-kumi-audit: sensitive
       x-kumi-error-codes:
         - KUMI-0001
         - KUMI-0002
@@ -1156,6 +1157,7 @@ paths:
       summary: Get a retained event
       tags:
         - events
+      x-kumi-audit: sensitive
       x-kumi-error-codes:
         - KUMI-0001
         - KUMI-0002
