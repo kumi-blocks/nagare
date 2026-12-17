@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
+	"github.com/kumi-blocks/libs/kumi-events/go/consumer"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/webhooks/eventsapi"
 	"github.com/kumi-blocks/nagare/internal/webhooks/httpapi"
 )
 
@@ -252,11 +254,11 @@ func TestSubscriptionsRefuseUnsafeEndpointsAndUnknownTypes(t *testing.T) {
 
 func TestEventsThatCanNeverBeDeliveredGoToTheDeadLetterTopic(t *testing.T) {
 	tenant := tenants.FindTenant(t, "tenant_d")
-	startNagare(t)
+	n := startNagare(t)
 	broken := kuraEvent{id: ids.NewV7(), eventType: "kura.transaction.created.v1", payload: []byte("not json")}
 	publish(t, tenant, broken)
 
-	client, err := kgo.NewClient(kgo.SeedBrokers(broker.Seeds...), kgo.ConsumeTopics("kura.transaction.v1.dlq"), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	client, err := kgo.NewClient(kgo.SeedBrokers(broker.Seeds...), kgo.ConsumeTopics(consumer.BuildDeadLetterTopic(eventsapi.ConsumerName+n.cfg.KafkaGroupSuffix)), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
 	if err != nil {
 		t.Fatal(err)
 	}
