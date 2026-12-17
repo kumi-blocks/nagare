@@ -63,7 +63,7 @@ func TestASingleTenantInstallDeliversWithoutHashiraOrVault(t *testing.T) {
 	ep := newEndpoint(t)
 	sub := n.subscribe(tenant, ep, "kura.transaction.*", "kura.hold.*")
 	var ciphertext string
-	queryAdmin(t, &ciphertext, "SELECT ciphertext FROM tenant_solo_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.Id.String())
+	queryAdmin(t, &ciphertext, "SELECT ciphertext FROM tenant_solo_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.ID)
 	if !strings.HasPrefix(ciphertext, "kk1.local.") || strings.Contains(ciphertext, strings.TrimPrefix(sub.Secret, "whsec_")) {
 		t.Fatalf("stored secret %q is not a local ciphertext", ciphertext)
 	}

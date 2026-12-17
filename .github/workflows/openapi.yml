@@ -1,0 +1,30 @@
+name: openapi
+
+# The contract is generated from the code (huma, ADR 10 and 12). On the PRs to develop and main it only checks lint,
+# oasdiff and the drift of api/openapi/nagare.v1.yaml; when the release PR is merged into main it opens the docs PR.
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, synchronize, reopened, closed]
+    paths: ['api/openapi/**', 'internal/webhooks/httpapi/**', 'internal/errcodes/**', 'go.mod', '.github/workflows/openapi.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  openapi:
+    if: github.event.action != 'closed' || (github.event.pull_request.merged && github.base_ref == 'main')
+    uses: kumi-blocks/tools/.github/workflows/openapi-publish.yml@main
+    with:
+      service: nagare
+      title: Webhooks
+      route-prefix: /nagare
+      language: go
+      export-command: go run ./cmd/platform-nagare openapi
+      contract: api/openapi/nagare.v1.yaml
+      allow-breaking: false
+    secrets:
+      KUMI_CI_APP_ID: ${{ secrets.KUMI_CI_APP_ID }}
+      KUMI_CI_APP_PRIVATE_KEY: ${{ secrets.KUMI_CI_APP_PRIVATE_KEY }}
+      KUMI_RELEASE_APP_ID: ${{ secrets.KUMI_RELEASE_APP_ID }}
+      KUMI_RELEASE_APP_PRIVATE_KEY: ${{ secrets.KUMI_RELEASE_APP_PRIVATE_KEY }}

@@ -12,15 +12,20 @@ Binário do Nagare, o hub de streaming da plataforma. Nesta primeira versão ele
 
 `make build`, `make test`, `make test-integration`, `make lint`, `make migrate-lint`, `make run`.
 
-## Contrato (`api/`)
+## Contrato
 
-O contrato mora aqui (ADR-0009): `api/openapi/nagare-webhooks.v1.yaml` e `api/errors.yaml` (códigos `NAGARE-*`). O módulo Go gerado é `github.com/kumi-blocks/nagare/api/gen/go` (`errcodes` e `webhooks/v1/rest`).
+O contrato sai do código (ADR 10 e ADR 12): as operações são registradas com huma em `internal/webhooks/httpapi`, e os erros vêm do catálogo `kumi-core/errs` mais os `NAGARE-*` de `internal/errcodes`, declarados por rota com o `kumi-openapi/apierr`. `httpapi.ExportSpec()` gera o documento; dele saem a política de escopo do `kumi-auth`, o Swagger UI e o snapshot `api/openapi/nagare.v1.yaml`.
 
 | Comando | O que faz |
 |---|---|
-| `make api-lint` | `vacuum` e o catálogo de erros (também roda no `make lint`) |
-| `make api-generate` | numera os erros novos, gera `api/gen/go` e roda `go mod tidy` nele |
-| `make api-breaking` | compara OpenAPI e erros com a última tag `v*` |
+| `make openapi` | regrava o snapshot a partir do código (commite o diff) |
+| `go run ./cmd/platform-nagare openapi` | imprime o documento que o binário serve |
+| `make api-lint` | `vacuum` sobre o snapshot (também roda no `make lint`) |
+| `make api-breaking` | `oasdiff` contra a última tag `v*` |
+
+O teste `TestCommittedSpecIsWhatTheCodeServes` falha se o snapshot não for o que o código serve. Nos testes de integração, um `apierr.Recorder` envolve o router e reprova a rota que responder um código que não declara.
+
+O Swagger UI fica em `/nagare/v1/docs` (`API_DOCS_MODE`: `protected` exige token, `public`, `off`).
 
 ## API
 
@@ -32,6 +37,14 @@ O contrato mora aqui (ADR-0009): `api/openapi/nagare-webhooks.v1.yaml` e `api/er
 | `POST .../{subscription_id}/secret/rotate` | `nagare:subscriptions:write` |
 | `GET .../{subscription_id}/deliveries` e `GET .../deliveries/{delivery_id}` | `nagare:deliveries:read` |
 | `POST .../deliveries/{delivery_id}/retry` e `POST .../{subscription_id}/replays` | `nagare:deliveries:write` |
+
+A ordem em cada rota é a do ADR 02: token, escopo (do spec), tenant e rate limit (`429 KUMI-0012`, chave `tid:nagare`).
+
+### Licença
+
+O processo não sobe sem licença válida para o produto `nagare` (`kumi-license`), em todo modo de execução. Licença vencida sobe; aí só a criação de assinatura é recusada (`403 KUMI-0017`) e o `migrate up` também recusa. Leituras, alteração, exclusão, rotação de segredo, retry, replay e as entregas seguem (ADR 12). O arquivo é relido a cada `LICENSE_CHECK_EVERY` e a métrica é `kumi.license.days_remaining`.
+
+As chaves confiáveis vêm do binário. Enquanto a chave do Kanri não está no `trusted_keys.json` do `kumi-license`, só um binário compilado com `-tags kumi_dev` (`make build-dev`, `make run`) sobe, confiando também nas chaves de `LICENSE_DEV_TRUSTED_KEYS_FILE`. Para rodar local, gere um par de chaves seu, emita uma licença com `kumi-license issue` e aponte `KUMI_LICENSE_DIR` para a pasta com `license.jwt` e `trusted_keys.json`.
 
 - O segredo `whsec_...` só aparece na criação e na rotação. No banco ele fica cifrado pela porta `SecretCipher`, implementada sobre a porta de chaves do `kumi-keys` (ADR-0032): envelope `kk1.<provedor>.…` com uma DEK por segredo e o tenant no contexto. O provedor (`vault`, `local` ou `aws`) vem das variáveis `KEYS_*`.
 - A URL do cliente passa pela política de egress na criação, na edição e de novo no `Dialer` de cada envio (`internal/webhooks/adapters/egress`).
@@ -58,9 +71,17 @@ O contrato mora aqui (ADR-0009): `api/openapi/nagare-webhooks.v1.yaml` e `api/er
 | `NAGARE_DELIVERY_MAX_AGE` | `72h` | prazo até a entrega virar `dead` |
 | `NAGARE_RETENTION` | `720h` | idade em que eventos e entregas são apagados |
 | `NAGARE_PROVISIONER_DATABASE_URL` | | role que cria schemas, só no provisioner |
+| `API_DOCS_MODE` | `protected` | Swagger UI em `/nagare/v1/docs`: `protected`, `public` ou `off` |
+| `LICENSE_FILE` | `/etc/kumi/license/license.jwt` | licença montada do Secret |
+| `LICENSE_DEPLOYMENT_ID`, `LICENSE_CHECK_EVERY` | `1h` na releitura | ver o README do `kumi-license` |
+| `RATELIMIT_BACKEND` | `memory` | `memory` (por réplica) ou `valkey` (exato, SaaS) |
+| `RATELIMIT_DEFAULT_RPS`, `RATELIMIT_DEFAULT_BURST` | sem limite | taxa de todo tenant até o registro do tenant ter `rate` |
+| `RATELIMIT_VALKEY_*` | | endereço e credenciais do Valkey |
 
 ## Testes
 
 `make test-integration` sobe Postgres, Redpanda e Vault com testcontainers e um endpoint de cliente falso com TLS. Os testes conferem que cada evento chega uma vez durante e depois de uma queda do endpoint, que a assinatura verifica, que o circuito limita as tentativas, que retry e replay trazem de volta as entregas mortas e que um worker morto no meio do envio reenvia com o mesmo `webhook-id`. Também conferem que o rewrap move um segredo `vault:v1:` para o envelope `kk1.vault.` sem quebrar a assinatura das entregas.
 
-O `go.mod` aponta o `kumi-keys` para `../../libs/kumi-keys/go` com `replace`, até o repositório da lib ser publicado com tag.
+Também conferem o contrato de erros de todas as rotas, a licença vencida (só a criação é recusada) e o rate limit por tenant.
+
+O `go.mod` aponta as libs para `../libs` com `replace`, até elas serem publicadas com tag.
