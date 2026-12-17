@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 
 	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
@@ -13,6 +12,7 @@ import (
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys"
 	keyslocal "github.com/kumi-blocks/libs/kumi-keys/go/keys/localkey"
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys/vaulttransit"
+	"github.com/kumi-blocks/libs/kumi-license/go/license"
 	"github.com/kumi-blocks/libs/kumi-runtime/go/app"
 	"github.com/kumi-blocks/libs/kumi-runtime/go/config"
 	"github.com/kumi-blocks/libs/kumi-store/go/postgres"
@@ -47,6 +47,13 @@ func Run(ctx context.Context, version string) error {
 	if err != nil {
 		return err
 	}
+	checker, err := NewLicenseChecker(cfg.License, nil, a.Logger())
+	if err != nil {
+		return err
+	}
+	if err = addLicenseCheck(a, cfg.License, checker); err != nil {
+		return err
+	}
 	resolver, err := buildResolver(cfg, a.Logger())
 	if err != nil {
 		return err
@@ -59,9 +66,11 @@ func Run(ctx context.Context, version string) error {
 		return err
 	}
 	defer closeDB()
-	if err = addComponents(a, cfg, resolver, db, workers, version); err != nil {
+	closeAPI, err := addComponents(a, cfg, resolver, db, checker, workers, version)
+	if err != nil {
 		return err
 	}
+	defer closeAPI()
 	return a.Run(ctx)
 }
 
@@ -77,26 +86,27 @@ func openDatabase(ctx context.Context, a *app.App, cfg Config, needed bool) (*po
 	return postgres.NewDB(pool, postgres.WithSchemaSuffixes(schemaSuffix)), pool.Close, nil
 }
 
-func addComponents(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, workers Workers, version string) error {
+func addComponents(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, checker *license.Checker, workers Workers, version string) (func(), error) {
+	closeAPI := func() {}
 	policy, err := egress.NewPolicy(cfg.EgressDenyCIDRs, cfg.EgressAllowCIDRs)
 	if err != nil {
-		return err
+		return closeAPI, err
 	}
 	var cipher domain.SecretCipher
 	if a.RunMode().RunsAPI() || workers.Dispatch || workers.Cleanup {
 		if cipher, err = buildCipher(context.Background(), cfg, os.LookupEnv); err != nil {
-			return err
+			return closeAPI, err
 		}
 	}
 	if a.RunMode().RunsAPI() {
-		if err = addAPI(a, cfg, resolver, db, cipher, policy); err != nil {
-			return err
+		if closeAPI, err = addAPI(a, cfg, resolver, db, cipher, policy, checker); err != nil {
+			return func() {}, err
 		}
 	}
 	if !a.RunMode().RunsWorker() {
-		return nil
+		return closeAPI, nil
 	}
-	return addWorkers(a, cfg, resolver, db, cipher, policy, workers, version)
+	return closeAPI, addWorkers(a, cfg, resolver, db, cipher, policy, workers, version)
 }
 
 func parseWorkerSelection(cfg Config, runsWorker bool) (Workers, error) {
@@ -144,24 +154,39 @@ func buildLegacyReaders(cfg Config) (map[string]keyport.LegacyReader, error) {
 	return legacy, nil
 }
 
-func addAPI(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, cipher domain.SecretCipher, guard domain.URLGuard) error {
+func addAPI(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, cipher domain.SecretCipher, guard domain.URLGuard, checker *license.Checker) (func(), error) {
+	docsMode, err := httpkit.ParseDocsMode(cfg.APIDocsMode)
+	if err != nil {
+		return func() {}, err
+	}
 	admitted, err := addTenantAdmission(a, cfg, resolver)
 	if err != nil {
-		return err
+		return func() {}, err
 	}
-	authenticate, keys, err := buildAuthentication(cfg.Auth, admitted, a.Logger())
+	verifier, keys, err := buildVerifier(cfg.Auth, a.Logger())
 	if err != nil {
-		return err
+		return func() {}, err
 	}
 	if err = addKeyRotationWatcher(a, cfg.AuthRotationBrokers, keys); err != nil {
-		return err
+		return func() {}, err
 	}
-	routes, err := NewWebhookRoutes(db, cipher, guard, cfg, a.Logger())
+	routes, err := NewWebhookRoutes(db, cipher, guard, checker, cfg, a.Logger())
 	if err != nil {
-		return err
+		return func() {}, err
 	}
-	a.AddHTTPAPI("http-api", httpkit.NewRouter(a.Logger(), authenticate, routes))
-	return nil
+	rateLimit, closeLimiter, err := NewRateLimit(cfg.RateLimit, a.Logger())
+	if err != nil {
+		return func() {}, err
+	}
+	router, err := NewAPIRouter(APIRouterConfig{
+		Routes: routes, Verifier: verifier, Resolver: admitted, RateLimit: rateLimit, DocsMode: docsMode, Logger: a.Logger(),
+	})
+	if err != nil {
+		closeLimiter()
+		return func() {}, err
+	}
+	a.AddHTTPAPI("http-api", router)
+	return closeLimiter, nil
 }
 
 func addWorkers(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) error {
@@ -210,7 +235,7 @@ func addWorkers(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.
 	return nil
 }
 
-func buildAuthentication(cfg auth.Config, resolver tenancy.Resolver, logger *slog.Logger) (func(http.Handler) http.Handler, *auth.RemoteKeySet, error) {
+func buildVerifier(cfg auth.Config, logger *slog.Logger) (*auth.Verifier, *auth.RemoteKeySet, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, fmt.Errorf("token validation: %w", err)
 	}
@@ -220,8 +245,7 @@ func buildAuthentication(cfg auth.Config, resolver tenancy.Resolver, logger *slo
 		return nil, nil, fmt.Errorf("token validation: %w", err)
 	}
 	logger.Info("validating tokens against jwks", "jwks_url", cfg.JWKSURL, "issuer", cfg.Issuer, "audience", cfg.Audience)
-	authenticate, err := httpkit.NewAuthentication(verifier, resolver, logger)
-	return authenticate, keys, err
+	return verifier, keys, nil
 }
 
 // addKeyRotationWatcher refreshes the JWKS as soon as Kagi announces a rotation; without it, a new kid is fetched on first sight.

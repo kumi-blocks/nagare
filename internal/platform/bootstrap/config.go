@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
+	"github.com/kumi-blocks/libs/kumi-license/go/license"
+	"github.com/kumi-blocks/libs/kumi-ratelimit/go/ratelimit"
 	"github.com/kumi-blocks/libs/kumi-store/go/postgres"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/hashira"
 	tenantregistry "github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
@@ -18,13 +20,17 @@ import (
 type Config struct {
 	KafkaBrokers []string `env:"KAFKA_BROKERS"`
 	// KafkaGroupSuffix keeps a developer's local run out of the deployed service's consumer groups.
-	KafkaGroupSuffix    string   `env:"KAFKA_GROUP_SUFFIX"`
-	Workers             []string `env:"NAGARE_WORKERS" envDefault:"ingest,dispatch,cleanup"`
-	Database            postgres.Config
-	Tenancy             tenancy.Config
-	Hashira             hashira.Config
-	Registry            tenantregistry.Config
-	Auth                auth.Config
+	KafkaGroupSuffix string   `env:"KAFKA_GROUP_SUFFIX"`
+	Workers          []string `env:"NAGARE_WORKERS" envDefault:"ingest,dispatch,cleanup"`
+	Database         postgres.Config
+	Tenancy          tenancy.Config
+	Hashira          hashira.Config
+	Registry         tenantregistry.Config
+	Auth             auth.Config
+	RateLimit        ratelimit.Config
+	License          license.Config
+	// APIDocsMode is protected (token required, the SaaS default), public or off.
+	APIDocsMode         string   `env:"API_DOCS_MODE" envDefault:"protected"`
 	AuthRotationBrokers []string `env:"AUTH_ROTATION_BROKERS"`
 	// Vault and LocalKey only read the secrets written before the key port (KEYS_*), until the rewrap moves them.
 	Vault          vault.Config

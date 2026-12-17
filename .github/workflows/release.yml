@@ -24,7 +24,6 @@ jobs:
       pull-requests: read
     with:
       images: '[{"name": "platform-nagare", "target": "service"}]'
-      tag-prefixes: api/gen/go
       docs-block: nagare
       gitops-file: environments/release/platform-nagare/image.yaml
     secrets: inherit

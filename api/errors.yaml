@@ -1,6 +1,0 @@
-prefix: NAGARE
-errors:
-  - {code: NAGARE-0001, name: invalid_webhook_url, status: 422, grpc: 3, title: "Invalid webhook URL"}
-  - {code: NAGARE-0002, name: unknown_event_type, status: 422, grpc: 3, title: "Unknown event type"}
-  - {code: NAGARE-0003, name: subscription_limit_reached, status: 422, grpc: 9, title: "Subscription limit reached"}
-  - {code: NAGARE-0004, name: delivery_not_retryable, status: 409, grpc: 9, title: "Delivery not retryable"}

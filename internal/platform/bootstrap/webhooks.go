@@ -39,7 +39,7 @@ func buildRetryPolicy(cfg Config) domain.RetryPolicy {
 	return policy
 }
 
-func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.URLGuard, cfg Config, logger *slog.Logger) (*httpapi.WebhookRoutes, error) {
+func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.URLGuard, license httpapi.LicenseGate, cfg Config, logger *slog.Logger) (*httpapi.WebhookRoutes, error) {
 	catalog, err := domain.LoadCatalog()
 	if err != nil {
 		return nil, err
@@ -68,7 +68,7 @@ func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.U
 		GetDelivery:          query.NewGetDelivery(store),
 		RetryDelivery:        command.NewRetryDelivery(store, clk, cfg.DeliveryMaxAge),
 		ReplayDeadDeliveries: command.NewReplayDeadDeliveries(store, clk, cfg.DeliveryMaxAge),
-	}, logger), nil
+	}, license, logger), nil
 }
 
 func NewIngestConsumer(db *pgstore.DB, cfg Config, resolver tenancy.Resolver, logger *slog.Logger) (*consumer.Consumer, error) {

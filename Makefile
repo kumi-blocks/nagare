@@ -11,10 +11,17 @@ SQUAWK_CHECK := $(SQUAWK) -c migrations/.squawk.toml --reporter gcc
 CHECK_IGNORE_REASONS := awk 'FNR == 1 { prev = "" } /^[[:space:]]*-- squawk-ignore/ && prev !~ /^[[:space:]]*-- reason: [^[:space:]]/ { printf "%s:%d: squawk-ignore needs a \"-- reason: ...\" line right above it\n", FILENAME, FNR; bad = 1 } { prev = $$0 } END { exit bad }'
 MIGRATIONS := $(wildcard migrations/nagare/*.sql)
 
-.PHONY: build test test-integration lint run migrate migrate-status migrate-lint
+.PHONY: build build-dev openapi test test-integration lint run migrate migrate-status migrate-lint
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/platform-nagare ./cmd/platform-nagare
+
+# build-dev trusts the license keys of LICENSE_DEV_TRUSTED_KEYS_FILE (kumi_dev tag, ADR 12); the image never does.
+build-dev:
+	go build -tags kumi_dev -ldflags "-X main.version=$(VERSION)" -o bin/platform-nagare ./cmd/platform-nagare
+
+openapi:
+	go test ./internal/webhooks/httpapi -run TestCommittedSpecIsWhatTheCodeServes -count=1 -update
 
 test:
 	go test -race -count=1 -cover ./...
@@ -29,12 +36,12 @@ lint: migrate-lint api-lint
 	golangci-lint run --build-tags integration ./...
 
 run migrate migrate-status: export KUMI_ENV ?= local
-run: build
+run: build-dev
 	./bin/platform-nagare migrate up
 	./bin/platform-nagare
 
 migrate:
-	go run ./cmd/platform-nagare migrate up
+	go run -tags kumi_dev ./cmd/platform-nagare migrate up
 
 migrate-status:
 	go run ./cmd/platform-nagare migrate status
@@ -63,7 +70,6 @@ APITOOLS_REPO ?= https://github.com/kumi-blocks/tools.git
 APITOOLS_CACHE := $(HOME)/.cache/kumi/tools/apitools-$(APITOOLS_VERSION)
 APITOOLS_DIR ?= $(or $(wildcard ../../tools/kumi-apitools),$(APITOOLS_CACHE)/kumi-apitools)
 API_BLOCK := nagare
-KUMI_CORE_VERSION := 0.1.0
 
 include $(APITOOLS_DIR)/mk/api.mk
 

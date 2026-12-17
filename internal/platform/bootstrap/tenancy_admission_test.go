@@ -9,12 +9,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 	tenantregistry "github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/authtest"
-
-	"github.com/kumi-blocks/nagare/internal/platform/httpkit"
 )
 
 const (
@@ -58,10 +57,11 @@ func TestTenantRegistryAdmitsOnlyActiveTenantsWithNagare(t *testing.T) {
 	if err != nil || feed == nil {
 		t.Fatalf("admission: %v %v", feed, err)
 	}
-	authenticate, err := httpkit.NewAuthentication(authtest.NewVerifier(), admitted, logger)
+	policy, err := auth.NewRoutePolicy(map[string]auth.Permission{"GET /nagare/v1/subscriptions": "nagare:subscriptions:read"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	authenticate := auth.NewMiddleware(authtest.NewVerifier(), policy, admitted, logger)
 	mux := http.NewServeMux()
 	mux.Handle("GET /nagare/v1/subscriptions", authenticate(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })))
 
