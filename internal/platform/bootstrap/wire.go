@@ -24,6 +24,7 @@ import (
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/egress"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/keyport"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/localkey"
+	tenantcontracts "github.com/kumi-blocks/nagare/internal/webhooks/adapters/tenants"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/vault"
 	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 )
@@ -217,7 +218,7 @@ func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgr
 	if err = addKeyRotationWatcher(a, cfg.AuthRotationBrokers, keys); err != nil {
 		return func() {}, err
 	}
-	routes, err := NewWebhookRoutes(db, cipher, guard, checker, cfg, a.Logger())
+	routes, err := NewWebhookRoutes(db, cipher, guard, checker, tenantcontracts.NewContracts(tenants), cfg, a.Logger())
 	if err != nil {
 		return func() {}, err
 	}
@@ -246,13 +247,13 @@ func addWorkers(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs da
 		return closeWorkers, errors.New("KAFKA_BROKERS is required to run the ingest worker")
 	}
 	if workers.Ingest {
-		ingest, err := NewIngestConsumer(dbs.api, cfg, a.Logger())
+		ingest, err := NewIngestConsumer(dbs.api, tenantcontracts.NewContracts(tenants), cfg, a.Logger())
 		if err != nil {
 			return closeWorkers, err
 		}
 		a.AddWorker(ingest)
 	}
-	loops, err := buildTenantLoops(a, cfg, dbs, cipher, policy, workers, version)
+	loops, err := buildTenantLoops(a, cfg, dbs, cipher, policy, tenantcontracts.NewContracts(tenants), workers, version)
 	if err != nil {
 		return closeWorkers, err
 	}
@@ -271,14 +272,14 @@ func addWorkers(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs da
 	return closeWorkers, nil
 }
 
-func buildTenantLoops(a *app.App, cfg Config, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) ([]TenantLoop, error) {
+func buildTenantLoops(a *app.App, cfg Config, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, contracts domain.Contracts, workers Workers, version string) ([]TenantLoop, error) {
 	var loops []TenantLoop
 	if workers.Dispatch {
 		if cfg.DispatchConcurrency <= 0 {
 			return nil, errors.New("NAGARE_DISPATCH_CONCURRENCY must be positive")
 		}
 		slots := make(chan struct{}, cfg.DispatchConcurrency)
-		loop, err := NewDispatchLoop(dbs.jobs, cipher, NewSender(policy, cfg), slots, cfg, "kumi-nagare/"+version, a.Logger())
+		loop, err := NewDispatchLoop(dbs.jobs, cipher, NewSender(policy, cfg), contracts, slots, cfg, "kumi-nagare/"+version, a.Logger())
 		if err != nil {
 			return nil, err
 		}

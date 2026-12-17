@@ -32,6 +32,7 @@ type CreateSubscriptionDeps struct {
 	Cipher           domain.SecretCipher
 	Guard            domain.URLGuard
 	Catalog          domain.Catalog
+	Contracts        domain.Contracts
 	IDs              *ids.Generator
 	Clock            clock.Clock
 	Random           io.Reader
@@ -53,14 +54,18 @@ func (uc *CreateSubscription) Execute(ctx context.Context, in CreateSubscription
 	ctx, span := startWebhooksSpan(ctx, "create_subscription")
 	defer func() { endWebhooksSpan(span, err) }()
 
-	if err = uc.deps.Catalog.CheckFilters(in.EventTypes); err != nil {
+	tenant, err := tenancy.Require(ctx)
+	if err != nil {
+		return out, err
+	}
+	products, err := readContractedProducts(ctx, uc.deps.Contracts)
+	if err != nil {
+		return out, err
+	}
+	if err = uc.deps.Catalog.CheckContractedFilters(in.EventTypes, products); err != nil {
 		return out, err
 	}
 	if err = uc.deps.Guard.CheckURL(ctx, in.URL); err != nil {
-		return out, err
-	}
-	tenant, err := tenancy.Require(ctx)
-	if err != nil {
 		return out, err
 	}
 	secret, err := domain.GenerateSecret(uc.deps.Random)

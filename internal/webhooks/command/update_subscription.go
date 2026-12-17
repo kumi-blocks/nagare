@@ -20,11 +20,12 @@ type UpdateSubscription struct {
 	audit         domain.AuditTrail
 	guard         domain.URLGuard
 	catalog       domain.Catalog
+	contracts     domain.Contracts
 	clock         clock.Clock
 }
 
-func NewUpdateSubscription(uow domain.UnitOfWork, subscriptions domain.SubscriptionRepository, audit domain.AuditTrail, guard domain.URLGuard, catalog domain.Catalog, c clock.Clock) *UpdateSubscription {
-	return &UpdateSubscription{uow: uow, subscriptions: subscriptions, audit: audit, guard: guard, catalog: catalog, clock: c}
+func NewUpdateSubscription(uow domain.UnitOfWork, subscriptions domain.SubscriptionRepository, audit domain.AuditTrail, guard domain.URLGuard, catalog domain.Catalog, contracts domain.Contracts, c clock.Clock) *UpdateSubscription {
+	return &UpdateSubscription{uow: uow, subscriptions: subscriptions, audit: audit, guard: guard, catalog: catalog, contracts: contracts, clock: c}
 }
 
 func (uc *UpdateSubscription) Execute(ctx context.Context, in UpdateSubscriptionInput) (out domain.Subscription, err error) {
@@ -32,7 +33,11 @@ func (uc *UpdateSubscription) Execute(ctx context.Context, in UpdateSubscription
 	defer func() { endWebhooksSpan(span, err) }()
 
 	if in.Change.EventTypes != nil {
-		if err = uc.catalog.CheckFilters(in.Change.EventTypes); err != nil {
+		products, readErr := readContractedProducts(ctx, uc.contracts)
+		if readErr != nil {
+			return out, readErr
+		}
+		if err = uc.catalog.CheckContractedFilters(in.Change.EventTypes, products); err != nil {
 			return out, err
 		}
 	}

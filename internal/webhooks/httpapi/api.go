@@ -36,9 +36,12 @@ const apiDescription = "Webhook subscriptions of Nagare, the Kumi streaming hub:
 	"The tenant comes only from the `tid` claim of the access token. It never appears in the path, the body or a header. " +
 	"The scope of each operation is in its `security` requirement (`bearerAuth`).\n\n" +
 	"## Event types\n" +
-	"`GET /nagare/v1/event-types` lists the types a subscription can receive. A filter in `event_types` is a type " +
-	"(`kura.transaction.created.v1`) or a prefix ending in `.*` at a segment boundary (`kura.transaction.*`, `kura.*`). " +
-	"A filter that matches no listed type is `422` `NAGARE-0002`. A subscription receives only events that happened after it was created.\n\n" +
+	"`GET /nagare/v1/event-types` lists the types a subscription can receive: those of the products the tenant contracted. " +
+	"A filter in `event_types` is a type (`kura.transaction.created.v1`) or a prefix ending in `.*` at a segment boundary " +
+	"(`kura.transaction.*`, `kura.*`). A filter that matches no type of any product is `422` `NAGARE-0002`; one that matches " +
+	"only types of products the tenant did not contract is `403` `KUMI-0003`. A subscription receives only events that " +
+	"happened after it was created. When the tenant stops contracting a product, its subscriptions stay as they are and stop " +
+	"receiving the events of that product; the events already received stay readable for the retention.\n\n" +
 	"## Delivery\n" +
 	"Each event is sent as a structured CloudEvent (`application/cloudevents+json`) with the " +
 	"[Standard Webhooks](https://www.standardwebhooks.com/) headers:\n\n" +
