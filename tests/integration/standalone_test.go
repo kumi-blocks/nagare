@@ -20,6 +20,7 @@ import (
 
 	"github.com/kumi-blocks/nagare/internal/platform/bootstrap"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/keyport"
+	tenantcontracts "github.com/kumi-blocks/nagare/internal/webhooks/adapters/tenants"
 )
 
 // TestABYOCInstallWithOneTenantFileDelivers is the single tenant install: the same code, with the tenant registry
@@ -29,7 +30,8 @@ func TestABYOCInstallWithOneTenantFileDelivers(t *testing.T) {
 	if err := migrateBase(context.Background(), base); err != nil {
 		t.Fatal(err)
 	}
-	solo := tenanttest.NewFixture("nagare", 1)
+	solo := tenanttest.NewFixture("nagare", 0)
+	solo.AddTenantWith(tenanttest.NewTenant(), "kura")
 	tenantsFile := filepath.Join(t.TempDir(), "tenants.json")
 	if err := solo.WriteFile(tenantsFile); err != nil {
 		t.Fatal(err)
@@ -65,7 +67,7 @@ func TestABYOCInstallWithOneTenantFileDelivers(t *testing.T) {
 	}
 	cipher := keyport.NewCipher(port.Cipher(), nil)
 
-	n := startNagareWith(t, base, gate, cipher)
+	n := startNagareWith(t, base, gate, tenantcontracts.NewContracts(reg), cipher)
 	ep := newEndpoint(t)
 	sub := n.subscribe(tenant, ep, "kura.transaction.*", "kura.hold.*")
 	var ciphertext string

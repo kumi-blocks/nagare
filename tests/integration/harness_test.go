@@ -43,6 +43,7 @@ import (
 	"github.com/kumi-blocks/nagare/internal/platform/httpkit"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/egress"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/keyport"
+	tenantcontracts "github.com/kumi-blocks/nagare/internal/webhooks/adapters/tenants"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/vault"
 	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 	"github.com/kumi-blocks/nagare/internal/webhooks/eventsapi"
@@ -61,14 +62,15 @@ const (
 var allScopes = []string{"nagare:subscriptions:read", "nagare:subscriptions:write", "nagare:deliveries:read", "nagare:deliveries:write", "nagare:events:read"}
 
 type nagare struct {
-	t        *testing.T
-	cfg      bootstrap.Config
-	db       *postgres.DB
-	jobs     *postgres.DB
-	cipher   domain.SecretCipher
-	router   http.Handler
-	license  *licenseFile
-	recorder *apierr.Recorder
+	t         *testing.T
+	cfg       bootstrap.Config
+	db        *postgres.DB
+	jobs      *postgres.DB
+	cipher    domain.SecretCipher
+	contracts domain.Contracts
+	router    http.Handler
+	license   *licenseFile
+	recorder  *apierr.Recorder
 }
 
 // licenseFile is the license the API reads, issued by a test key: a test expires it and the checker reads it again,
@@ -110,7 +112,7 @@ func (f *licenseFile) expire() {
 
 func startNagare(t *testing.T) *nagare {
 	t.Helper()
-	return startNagareWith(t, baseSchema, buildGate(t, tenants), newVaultCipher(t))
+	return startNagareWith(t, baseSchema, buildGate(t, tenants), tenantcontracts.NewContracts(tenants.Registry), newVaultCipher(t))
 }
 
 // buildGate is the request resolver bootstrap builds over the tenant registry.
@@ -158,8 +160,8 @@ func newLegacyVault() (*vault.TransitCipher, error) {
 }
 
 // startNagareWith runs the API and the ingest consumer on the API's role and the schemas under base, with the given
-// request resolver and secret cipher. The dispatch and cleanup run on the jobs role, as the workers do.
-func startNagareWith(t *testing.T, base string, resolver tenancy.Resolver, cipher domain.SecretCipher) *nagare {
+// request resolver, contracts and secret cipher. The dispatch and cleanup run on the jobs role, as the workers do.
+func startNagareWith(t *testing.T, base string, resolver tenancy.Resolver, contracts domain.Contracts, cipher domain.SecretCipher) *nagare {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -182,12 +184,12 @@ func startNagareWith(t *testing.T, base string, resolver tenancy.Resolver, ciphe
 	}
 	createConsumerTopics(t, eventsapi.ConsumerName+cfg.KafkaGroupSuffix)
 	n := &nagare{
-		t: t, cfg: cfg, db: openDB(t, appURL, base), jobs: openDB(t, jobsURL, base), cipher: cipher,
+		t: t, cfg: cfg, db: openDB(t, appURL, base), jobs: openDB(t, jobsURL, base), cipher: cipher, contracts: contracts,
 		license: newLicenseFile(t), recorder: apierr.NewRecorder(),
 	}
 	n.router = n.recorder.Wrap(n.newRouter(resolver, nil))
 	t.Cleanup(n.checkAnsweredCodes)
-	ingest, err := bootstrap.NewIngestConsumer(n.db, cfg, logger)
+	ingest, err := bootstrap.NewIngestConsumer(n.db, contracts, cfg, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +216,7 @@ func createConsumerTopics(t *testing.T, group string) {
 func (n *nagare) newRouter(resolver tenancy.Resolver, rateLimit func(http.Handler) http.Handler) http.Handler {
 	n.t.Helper()
 	logger := slog.New(slog.DiscardHandler)
-	routes, err := bootstrap.NewWebhookRoutes(n.db, n.cipher, newPolicy(n.t), n.license.checker, n.cfg, logger)
+	routes, err := bootstrap.NewWebhookRoutes(n.db, n.cipher, newPolicy(n.t), n.license.checker, n.contracts, n.cfg, logger)
 	if err != nil {
 		n.t.Fatal(err)
 	}
@@ -253,7 +255,7 @@ func newPolicy(t *testing.T) *egress.Policy {
 func (n *nagare) startDispatch(tenant tenancy.Tenant, ep *endpoint) (stop func()) {
 	n.t.Helper()
 	sender := egress.NewSender(newPolicy(n.t), egress.SenderConfig{Timeout: sendTimeout, TLSConfig: ep.clientTLS()}, clock.System())
-	loop, err := bootstrap.NewDispatchLoop(n.jobs, n.cipher, sender, make(chan struct{}, 32), n.cfg, "kumi-nagare/test", slog.New(slog.DiscardHandler))
+	loop, err := bootstrap.NewDispatchLoop(n.jobs, n.cipher, sender, n.contracts, make(chan struct{}, 32), n.cfg, "kumi-nagare/test", slog.New(slog.DiscardHandler))
 	if err != nil {
 		n.t.Fatal(err)
 	}

@@ -122,9 +122,10 @@ func buildJobsURL(appURL string) (string, error) {
 	return parsed.String(), nil
 }
 
-// newTenant registers a new active tenant with nagare: every tenant shares the product's schema.
+// newTenant registers a new active tenant with nagare and the products whose events it delivers: every tenant shares
+// the product's schema.
 func newTenant() tenancy.Tenant {
-	return tenants.AddTenant(tenanttest.NewTenant())
+	return tenants.AddTenantWith(tenanttest.NewTenant(), "kura", "kiroku")
 }
 
 func startVault(ctx context.Context, teardown *testkit.Teardown) (string, error) {

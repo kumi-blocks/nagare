@@ -5,20 +5,31 @@ import (
 
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 	"github.com/kumi-blocks/libs/kumi-core/go/page"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 
 	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 )
 
 type ListEventTypes struct {
-	catalog domain.Catalog
+	catalog   domain.Catalog
+	contracts domain.Contracts
 }
 
-func NewListEventTypes(catalog domain.Catalog) *ListEventTypes {
-	return &ListEventTypes{catalog: catalog}
+func NewListEventTypes(catalog domain.Catalog, contracts domain.Contracts) *ListEventTypes {
+	return &ListEventTypes{catalog: catalog, contracts: contracts}
 }
 
-func (uc *ListEventTypes) Execute() []domain.EventType {
-	return uc.catalog.ListTypes()
+// Execute lists the types the tenant can subscribe to: those of the products it contracted (ADR 25).
+func (uc *ListEventTypes) Execute(ctx context.Context) ([]domain.EventType, error) {
+	tenant, err := tenancy.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	products, ok := uc.contracts.ListProducts(tenant.ID)
+	if !ok {
+		return nil, domain.ErrTenantNotInRegistry
+	}
+	return uc.catalog.KeepContracted(products).ListTypes(), nil
 }
 
 type GetSubscription struct {

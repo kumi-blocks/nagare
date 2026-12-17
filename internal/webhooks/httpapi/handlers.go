@@ -157,8 +157,12 @@ type redeliverInput struct {
 	Body RedeliverRequest
 }
 
-func (h *WebhookRoutes) listEventTypes(_ context.Context, _ *listEventTypesInput) (*eventTypesOutput, error) {
-	return &eventTypesOutput{Body: toEventTypeList(h.useCases.ListEventTypes.Execute())}, nil
+func (h *WebhookRoutes) listEventTypes(ctx context.Context, _ *listEventTypesInput) (*eventTypesOutput, error) {
+	types, err := h.useCases.ListEventTypes.Execute(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &eventTypesOutput{Body: toEventTypeList(types)}, nil
 }
 
 func (h *WebhookRoutes) createSubscription(ctx context.Context, in *createSubscriptionInput) (*createdSubscriptionOutput, error) {

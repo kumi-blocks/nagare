@@ -47,19 +47,20 @@ func buildDisablePolicy(cfg Config) domain.DisablePolicy {
 	return policy
 }
 
-func newIngestEvent(store *webhookspg.Store, catalog domain.Catalog, clk clock.Clock, cfg Config) *command.IngestEvent {
+func newIngestEvent(store *webhookspg.Store, catalog domain.Catalog, contracts domain.Contracts, clk clock.Clock, cfg Config) *command.IngestEvent {
 	return command.NewIngestEvent(command.IngestEventDeps{
 		UnitOfWork:    store,
 		Subscriptions: store,
 		Deliveries:    store,
 		Catalog:       catalog,
+		Contracts:     contracts,
 		IDs:           ids.NewGenerator(clk),
 		Clock:         clk,
 		MaxAge:        cfg.DeliveryMaxAge,
 	})
 }
 
-func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.URLGuard, license httpapi.LicenseGate, cfg Config, logger *slog.Logger) (*httpapi.WebhookRoutes, error) {
+func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.URLGuard, license httpapi.LicenseGate, contracts domain.Contracts, cfg Config, logger *slog.Logger) (*httpapi.WebhookRoutes, error) {
 	catalog, err := domain.LoadCatalog()
 	if err != nil {
 		return nil, err
@@ -78,7 +79,7 @@ func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.U
 		Retention:     cfg.Retention,
 	}
 	return httpapi.NewWebhookRoutes(httpapi.UseCases{
-		ListEventTypes: query.NewListEventTypes(catalog),
+		ListEventTypes: query.NewListEventTypes(catalog, contracts),
 		CreateSubscription: command.NewCreateSubscription(command.CreateSubscriptionDeps{
 			UnitOfWork:       store,
 			Subscriptions:    store,
@@ -86,12 +87,13 @@ func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.U
 			Cipher:           cipher,
 			Guard:            guard,
 			Catalog:          catalog,
+			Contracts:        contracts,
 			IDs:              ids.NewGenerator(clk),
 			Clock:            clk,
 			Random:           rand.Reader,
 			MaxSubscriptions: cfg.MaxSubscriptions,
 		}),
-		UpdateSubscription:   command.NewUpdateSubscription(store, store, store, guard, catalog, clk),
+		UpdateSubscription:   command.NewUpdateSubscription(store, store, store, guard, catalog, contracts, clk),
 		DeleteSubscription:   command.NewDeleteSubscription(store, store, store, clk),
 		RotateSecret:         command.NewRotateSecret(store, store, store, cipher, clk, rand.Reader),
 		GetSubscription:      query.NewGetSubscription(store),
@@ -107,14 +109,15 @@ func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.U
 	}, license, logger), nil
 }
 
-// NewIngestConsumer takes the tenant of each event from its envelope, without the registry: an event written before a
-// suspension is still ingested (ADR 21 section 3).
-func NewIngestConsumer(db *pgstore.DB, cfg Config, logger *slog.Logger) (*consumer.Consumer, error) {
+// NewIngestConsumer takes the tenant of each event from its envelope, without the registry gate: an event written
+// before a suspension is still ingested (ADR 21 section 3). The registry only says which products the tenant
+// contracted, and an event of another product is dropped (ADR 25).
+func NewIngestConsumer(db *pgstore.DB, contracts domain.Contracts, cfg Config, logger *slog.Logger) (*consumer.Consumer, error) {
 	catalog, err := domain.LoadCatalog()
 	if err != nil {
 		return nil, err
 	}
-	ingester := eventsapi.NewIngester(newIngestEvent(webhookspg.NewStore(db), catalog, clock.System(), cfg), logger)
+	ingester := eventsapi.NewIngester(newIngestEvent(webhookspg.NewStore(db), catalog, contracts, clock.System(), cfg), logger)
 	consumerCfg := consumer.Config{
 		Name:    eventsapi.ConsumerName + cfg.KafkaGroupSuffix,
 		Brokers: cfg.KafkaBrokers,
@@ -125,7 +128,7 @@ func NewIngestConsumer(db *pgstore.DB, cfg Config, logger *slog.Logger) (*consum
 	return consumer.New(consumerCfg, passThroughDeduper{}, ingester.HandleEvent)
 }
 
-func NewDispatchLoop(db *pgstore.DB, cipher domain.SecretCipher, sender domain.EndpointSender, slots chan struct{}, cfg Config, userAgent string, logger *slog.Logger) (TenantLoop, error) {
+func NewDispatchLoop(db *pgstore.DB, cipher domain.SecretCipher, sender domain.EndpointSender, contracts domain.Contracts, slots chan struct{}, cfg Config, userAgent string, logger *slog.Logger) (TenantLoop, error) {
 	catalog, err := domain.LoadCatalog()
 	if err != nil {
 		return TenantLoop{}, err
@@ -136,7 +139,7 @@ func NewDispatchLoop(db *pgstore.DB, cipher domain.SecretCipher, sender domain.E
 		UnitOfWork:    store,
 		Subscriptions: store,
 		Audit:         store,
-		Ingest:        newIngestEvent(store, catalog, clk, cfg),
+		Ingest:        newIngestEvent(store, catalog, contracts, clk, cfg),
 		IDs:           ids.NewGenerator(clk),
 		Clock:         clk,
 	})
