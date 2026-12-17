@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	subscriptionColumns = `id, url, event_types, description, status, version, created_at, updated_at`
+	subscriptionColumns = `id, url, event_types, description, status, version, created_at, updated_at, disabled_at, disabled_reason`
 
 	lockSubscriptionCount = `SELECT pg_advisory_xact_lock(hashtextextended('nagare.subscriptions.' || current_setting('kumi.tenant_id'), 0))`
 
@@ -26,9 +26,20 @@ VALUES ($1, current_setting('kumi.tenant_id')::uuid, $2, $3, $4, $5, $6, $7, $8)
 	insertSecret = `INSERT INTO subscription_secrets (subscription_id, tenant_id, version, ciphertext, created_at, expires_at)
 VALUES ($1, current_setting('kumi.tenant_id')::uuid, $2, $3, $4, $5)`
 
+	// updateSubscription starts a fresh circuit and failure streak when the subscription leaves disabled.
 	updateSubscription = `UPDATE subscriptions
-SET url = $2, event_types = $3, description = $4, status = $5, version = $6, updated_at = $7
+SET url = $2, event_types = $3, description = $4, status = $5, version = $6, updated_at = $7,
+    disabled_at = $8, disabled_reason = $9,
+    consecutive_failures = CASE WHEN status = 'disabled' AND $5 <> 'disabled' THEN 0 ELSE consecutive_failures END,
+    blocked_until = CASE WHEN status = 'disabled' AND $5 <> 'disabled' THEN NULL ELSE blocked_until END,
+    failing_since = CASE WHEN status = 'disabled' AND $5 <> 'disabled' THEN NULL ELSE failing_since END,
+    last_failure_at = CASE WHEN status = 'disabled' AND $5 <> 'disabled' THEN NULL ELSE last_failure_at END
 WHERE id = $1`
+
+	disableSubscription = `UPDATE subscriptions
+SET status = 'disabled', disabled_reason = $2, disabled_at = $3, version = version + 1, updated_at = $3
+WHERE id = $1 AND status <> 'disabled'
+RETURNING ` + subscriptionColumns
 )
 
 func (s *Store) CountSubscriptionsForUpdate(ctx context.Context) (int, error) {
@@ -65,7 +76,7 @@ func (s *Store) LockSubscription(ctx context.Context, id ids.UUID) (domain.Subsc
 func (s *Store) UpdateSubscription(ctx context.Context, sub domain.Subscription) error {
 	return s.runOperation(ctx, "update_subscription", func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, updateSubscription, sub.ID, sub.URL, sub.EventTypes.ToStrings(), sub.Description,
-			string(sub.Status), sub.Version, sub.UpdatedAt); err != nil {
+			string(sub.Status), sub.Version, sub.UpdatedAt, sub.DisabledAt, toNullableText(string(sub.DisabledReason))); err != nil {
 			return fmt.Errorf("postgres: update subscription: %w", err)
 		}
 		return nil
@@ -119,7 +130,7 @@ func (s *Store) SaveRotation(ctx context.Context, subscriptionID ids.UUID, rotat
 func (s *Store) ListReceivers(ctx context.Context, eventTime time.Time) ([]domain.Subscription, error) {
 	var subs []domain.Subscription
 	err := s.runOperation(ctx, "list_receivers", func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE created_at <= $1`, eventTime)
+		rows, err := tx.Query(ctx, `SELECT `+subscriptionColumns+` FROM subscriptions WHERE created_at <= $1 AND status <> 'disabled'`, eventTime)
 		if err != nil {
 			return fmt.Errorf("postgres: list receivers: %w", err)
 		}
@@ -127,6 +138,25 @@ func (s *Store) ListReceivers(ctx context.Context, eventTime time.Time) ([]domai
 		return err
 	})
 	return subs, err
+}
+
+func (s *Store) DisableSubscription(ctx context.Context, id ids.UUID, reason domain.DisabledReason, now time.Time) (domain.Subscription, bool, error) {
+	var (
+		sub      domain.Subscription
+		disabled bool
+	)
+	err := s.runOperation(ctx, "disable_subscription", func(ctx context.Context, tx pgx.Tx) error {
+		found, err := scanSubscription(tx.QueryRow(ctx, disableSubscription, id, string(reason), now))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("postgres: disable subscription: %w", err)
+		}
+		sub, disabled = found, true
+		return nil
+	})
+	return sub, disabled, err
 }
 
 func (s *Store) GetSubscription(ctx context.Context, id ids.UUID) (domain.Subscription, error) {
@@ -165,11 +195,16 @@ func scanSubscription(row pgx.Row) (domain.Subscription, error) {
 		sub     domain.Subscription
 		filters []string
 		status  string
+		reason  *string
 	)
-	if err := row.Scan(&sub.ID, &sub.URL, &filters, &sub.Description, &status, &sub.Version, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
+	if err := row.Scan(&sub.ID, &sub.URL, &filters, &sub.Description, &status, &sub.Version, &sub.CreatedAt, &sub.UpdatedAt,
+		&sub.DisabledAt, &reason); err != nil {
 		return domain.Subscription{}, err
 	}
 	sub.Status = domain.SubscriptionStatus(status)
+	if reason != nil {
+		sub.DisabledReason = domain.DisabledReason(*reason)
+	}
 	sub.EventTypes = make(domain.Filters, len(filters))
 	for i, f := range filters {
 		sub.EventTypes[i] = domain.Filter(f)

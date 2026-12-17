@@ -11,6 +11,9 @@ var (
 	ErrUnknownEventType         = errcodes.UnknownEventType
 	ErrSubscriptionLimitReached = errcodes.SubscriptionLimitReached
 	ErrDeliveryNotRetryable     = errcodes.DeliveryNotRetryable
+	ErrCursorExpired            = errcodes.CursorExpired
+	ErrSubscriptionDisabled     = errcodes.SubscriptionDisabled
+	ErrEventTypeNotSubscribed   = errcodes.EventTypeNotSubscribed
 )
 
 func newUnknownEventType(filter string) error {

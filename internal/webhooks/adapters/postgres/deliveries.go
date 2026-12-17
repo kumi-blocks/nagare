@@ -20,10 +20,6 @@ const (
 	deliveryColumns = `d.id, d.subscription_id, d.event_id, d.event_type, d.event_time, d.status, d.attempts, d.next_attempt_at,
 d.last_attempt_at, d.last_response_status, d.last_error, d.delivered_at, d.expires_at, d.created_at`
 
-	insertEvent = `INSERT INTO events (id, tenant_id, type, source, subject, time, data, traceparent, received_at)
-VALUES ($1, current_setting('kumi.tenant_id')::uuid, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT (id, tenant_id) DO NOTHING`
-
 	insertDelivery = `INSERT INTO deliveries
     (id, tenant_id, subscription_id, event_id, event_type, event_time, status, next_attempt_at, expires_at, created_at)
 VALUES ($1, current_setting('kumi.tenant_id')::uuid, $2, $3, $4, $5, 'pending', $6, $7, $8)
@@ -97,20 +93,16 @@ WHERE id IN (
 )`
 
 	closeCircuit = `UPDATE subscriptions SET blocked_until = NULL WHERE id = $1`
-)
 
-func (s *Store) InsertEvent(ctx context.Context, e domain.Event) (bool, error) {
-	var inserted bool
-	err := s.runOperation(ctx, "insert_event", func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, insertEvent, e.ID, e.Type, e.Source, e.Subject, e.Time, e.Data, e.TraceParent, e.ReceivedAt)
-		if err != nil {
-			return fmt.Errorf("postgres: insert event: %w", err)
-		}
-		inserted = tag.RowsAffected() == 1
-		return nil
-	})
-	return inserted, err
-}
+	// countFailure restarts the streak when the previous failure is older than the gap ($3 seconds).
+	countFailure = `UPDATE subscriptions
+SET consecutive_failures = consecutive_failures + 1,
+    failing_since = CASE WHEN failing_since IS NULL OR last_failure_at IS NULL OR last_failure_at < $2::timestamptz - make_interval(secs => $3)
+                         THEN $2::timestamptz ELSE failing_since END,
+    last_failure_at = $2::timestamptz
+WHERE id = $1
+RETURNING consecutive_failures, failing_since`
+)
 
 func (s *Store) InsertDeliveries(ctx context.Context, deliveries []domain.Delivery) (int, error) {
 	var created int
@@ -231,23 +223,22 @@ func (s *Store) RecordAttempt(ctx context.Context, result domain.AttemptResult) 
 
 func (s *Store) MarkEndpointHealthy(ctx context.Context, subscriptionID ids.UUID) error {
 	return s.runOperation(ctx, "mark_endpoint_healthy", func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE subscriptions SET consecutive_failures = 0, blocked_until = NULL
-			WHERE id = $1 AND (consecutive_failures <> 0 OR blocked_until IS NOT NULL)`, subscriptionID)
+		_, err := tx.Exec(ctx, `UPDATE subscriptions SET consecutive_failures = 0, blocked_until = NULL, failing_since = NULL, last_failure_at = NULL
+			WHERE id = $1 AND (consecutive_failures <> 0 OR blocked_until IS NOT NULL OR failing_since IS NOT NULL)`, subscriptionID)
 		return err
 	})
 }
 
-func (s *Store) CountEndpointFailure(ctx context.Context, subscriptionID ids.UUID) (int, error) {
-	var failures int
+func (s *Store) CountEndpointFailure(ctx context.Context, subscriptionID ids.UUID, now time.Time, gap time.Duration) (domain.EndpointFailure, error) {
+	var failure domain.EndpointFailure
 	err := s.runOperation(ctx, "count_endpoint_failure", func(ctx context.Context, tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `UPDATE subscriptions SET consecutive_failures = consecutive_failures + 1
-			WHERE id = $1 RETURNING consecutive_failures`, subscriptionID).Scan(&failures)
+		err := tx.QueryRow(ctx, countFailure, subscriptionID, now, gap.Seconds()).Scan(&failure.ConsecutiveFailures, &failure.FailingSince)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		return err
 	})
-	return failures, err
+	return failure, err
 }
 
 func (s *Store) BlockEndpoint(ctx context.Context, subscriptionID ids.UUID, until time.Time) error {

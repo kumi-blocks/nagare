@@ -125,6 +125,24 @@ components:
         - data
         - page
       type: object
+    EventPage:
+      additionalProperties: false
+      properties:
+        data:
+          items:
+            $ref: "#/components/schemas/StreamEvent"
+          type: array
+        has_more:
+          description: More events are already available after next_cursor.
+          type: boolean
+        next_cursor:
+          description: "Always present, also on an empty page: send it as cursor on the next read."
+          type: string
+      required:
+        - data
+        - next_cursor
+        - has_more
+      type: object
     EventType:
       additionalProperties: false
       properties:
@@ -208,6 +226,47 @@ components:
         - status
         - code
       type: object
+    RecoverRequest:
+      additionalProperties: false
+      properties:
+        since:
+          description: Within the 30-day retention.
+          format: date-time
+          type: string
+        until:
+          description: Exclusive; now when absent.
+          format: date-time
+          type: string
+      required:
+        - since
+      type: object
+    RecoverResult:
+      additionalProperties: false
+      properties:
+        has_more:
+          description: "More than 10 000 events matched: call again with since = next_since."
+          type: boolean
+        next_since:
+          description: Present when has_more is true.
+          format: date-time
+          type: string
+        recovered:
+          description: Deliveries created or sent again by this call.
+          format: int32
+          type: integer
+      required:
+        - recovered
+        - has_more
+      type: object
+    RedeliverRequest:
+      additionalProperties: false
+      properties:
+        subscription_id:
+          format: uuid
+          type: string
+      required:
+        - subscription_id
+      type: object
     ReplayRequest:
       additionalProperties: false
       properties:
@@ -254,6 +313,52 @@ components:
       required:
         - secret
       type: object
+    StreamEvent:
+      additionalProperties: false
+      properties:
+        data:
+          additionalProperties: {}
+          description: The resource after the change, as the block's API returns it.
+          type: object
+        datacontenttype:
+          const: application/json
+          type: string
+        id:
+          description: "The webhook-id of its deliveries: deduplicate on it."
+          format: uuid
+          type: string
+        seq:
+          description: Order of arrival in the tenant's stream.
+          format: int64
+          minimum: 1
+          type: integer
+        source:
+          examples:
+            - /kura
+          type: string
+        specversion:
+          const: "1.0"
+          type: string
+        subject:
+          description: Id of the resource that changed.
+          type: string
+        time:
+          format: date-time
+          type: string
+        type:
+          examples:
+            - kura.transaction.created.v1
+          type: string
+      required:
+        - seq
+        - specversion
+        - id
+        - source
+        - type
+        - time
+        - datacontenttype
+        - data
+      type: object
     Subscription:
       additionalProperties: false
       properties:
@@ -261,6 +366,16 @@ components:
           format: date-time
           type: string
         description:
+          type: string
+        disabled_at:
+          description: Present while disabled.
+          format: date-time
+          type: string
+        disabled_reason:
+          description: "Present while disabled: endpoint_gone after a 410, failing after 5 days without a success."
+          enum:
+            - endpoint_gone
+            - failing
           type: string
         event_types:
           items:
@@ -274,9 +389,11 @@ components:
           format: uuid
           type: string
         status:
+          description: disabled is set only by Nagare, after a 410 Gone or 5 days of failures.
           enum:
             - active
             - paused
+            - disabled
           type: string
         updated_at:
           format: date-time
@@ -423,6 +540,14 @@ info:
 
     ## Retries, dead deliveries and replay
     Any answer other than `2xx`, a timeout (10 s), a network error or a redirect is a failure. A failed delivery is retried after 30 s, 2 min, 10 min, 30 min, 1 h, 2 h and then every 4 h, with jitter; `Retry-After` on `429` and `503` is honored up to 4 h. After 5 failures in a row the subscription is probed with one delivery at a time and the others wait without using attempts. A delivery that has not succeeded 72 h after it was created becomes `dead`. Dead deliveries are listed with `status=dead` and sent again with `retry` or `replays`.
+
+    ## Reading events, recover and redeliver
+    Every event of the tenant is kept for 30 days and read in arrival order with `GET /nagare/v1/events`, a webhook or not. Keep `next_cursor` and send it as `cursor` on the next read: it is returned on every page, also an empty one, and nothing is stored on the server, so several readers do not interfere. A cursor older than the retention is `410` `NAGARE-0005`; read again without a cursor to start at the oldest retained event. `wait` holds an empty read open up to 20 s until an event arrives.
+
+    `recover` sends again to a subscription every retained event of a period it receives, delivered or not; `redeliver` sends one event. Both keep the `webhook-id`, so the endpoint's deduplication absorbs what it already processed.
+
+    ## Automatic disable
+    A subscription whose endpoint answers `410 Gone`, or fails without a success for 5 days, becomes `disabled`: it stops receiving deliveries, and `nagare.subscription.disabled.v1` is added to the event stream and delivered to the tenant's other subscriptions that match it. Events keep being stored. Set `status` back to `active` and call `recover` from when the endpoint stopped, within the 30 days.
 
     ## Secrets
     The secret is returned once, when the subscription is created and when it is rotated. A rotation keeps the previous secret signing alongside the new one for `overlap_seconds`.
@@ -604,6 +729,703 @@ paths:
         - KUMI-0014
         - KUMI-0015
       x-kumi-surface: query
+  /nagare/v1/events:
+    get:
+      operationId: listEvents
+      parameters:
+        - description: "next_cursor of the previous read, with the same types. Absent: start at the oldest retained event."
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: "next_cursor of the previous read, with the same types. Absent: start at the oldest retained event."
+            type: string
+        - description: Only these event types or prefixes ending in .*, comma separated.
+          explode: false
+          in: query
+          name: types
+          schema:
+            description: Only these event types or prefixes ending in .*, comma separated.
+            items:
+              type: string
+            maxItems: 50
+            type: array
+        - description: Events per page
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 100
+            description: Events per page
+            format: int32
+            maximum: 500
+            minimum: 1
+            type: integer
+        - description: Seconds to hold an empty read open until an event arrives
+          explode: false
+          in: query
+          name: wait
+          schema:
+            default: 0
+            description: Seconds to hold an empty read open until an event arrives
+            format: int32
+            maximum: 20
+            minimum: 0
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventPage"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0001:
+                  summary: Validation failed
+                  value:
+                    code: KUMI-0001
+                    status: 400
+                    title: Validation failed
+                    type: https://kumi.dev/errors/KUMI-0001
+                KUMI-0011:
+                  summary: Invalid cursor
+                  value:
+                    code: KUMI-0011
+                    status: 400
+                    title: Invalid cursor
+                    type: https://kumi.dev/errors/KUMI-0011
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0001
+                          - KUMI-0011
+                        type: string
+                    type: object
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0002:
+                  summary: Unauthenticated
+                  value:
+                    code: KUMI-0002
+                    status: 401
+                    title: Unauthenticated
+                    type: https://kumi.dev/errors/KUMI-0002
+                KUMI-0013:
+                  summary: Tenant not resolved
+                  value:
+                    code: KUMI-0013
+                    status: 401
+                    title: Tenant not resolved
+                    type: https://kumi.dev/errors/KUMI-0013
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0002
+                          - KUMI-0013
+                        type: string
+                    type: object
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0003:
+                  summary: Module not contracted
+                  value:
+                    code: KUMI-0003
+                    status: 403
+                    title: Module not contracted
+                    type: https://kumi.dev/errors/KUMI-0003
+                KUMI-0004:
+                  summary: Insufficient scope
+                  value:
+                    code: KUMI-0004
+                    status: 403
+                    title: Insufficient scope
+                    type: https://kumi.dev/errors/KUMI-0004
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0003
+                          - KUMI-0004
+                        type: string
+                    type: object
+          description: Forbidden
+        "410":
+          content:
+            application/problem+json:
+              examples:
+                NAGARE-0005:
+                  summary: Cursor expired
+                  value:
+                    code: NAGARE-0005
+                    status: 410
+                    title: Cursor expired
+                    type: https://kumi.dev/errors/NAGARE-0005
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - NAGARE-0005
+                        type: string
+                    type: object
+          description: Gone
+        "429":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0012:
+                  summary: Quota exceeded
+                  value:
+                    code: KUMI-0012
+                    status: 429
+                    title: Quota exceeded
+                    type: https://kumi.dev/errors/KUMI-0012
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0012
+                        type: string
+                    type: object
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0014:
+                  summary: Internal error
+                  value:
+                    code: KUMI-0014
+                    status: 500
+                    title: Internal error
+                    type: https://kumi.dev/errors/KUMI-0014
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0014
+                        type: string
+                    type: object
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0015:
+                  summary: Service unavailable
+                  value:
+                    code: KUMI-0015
+                    status: 503
+                    title: Service unavailable
+                    type: https://kumi.dev/errors/KUMI-0015
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0015
+                        type: string
+                    type: object
+          description: Service Unavailable
+      security:
+        - bearerAuth:
+            - nagare:events:read
+      summary: Read the events of the tenant after a cursor
+      tags:
+        - events
+      x-kumi-error-codes:
+        - KUMI-0001
+        - KUMI-0002
+        - KUMI-0003
+        - KUMI-0004
+        - KUMI-0011
+        - KUMI-0012
+        - KUMI-0013
+        - KUMI-0014
+        - KUMI-0015
+        - NAGARE-0005
+      x-kumi-surface: query
+  /nagare/v1/events/{event_id}:
+    get:
+      operationId: getEvent
+      parameters:
+        - description: Event id
+          in: path
+          name: event_id
+          required: true
+          schema:
+            description: Event id
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamEvent"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0001:
+                  summary: Validation failed
+                  value:
+                    code: KUMI-0001
+                    status: 400
+                    title: Validation failed
+                    type: https://kumi.dev/errors/KUMI-0001
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0001
+                        type: string
+                    type: object
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0002:
+                  summary: Unauthenticated
+                  value:
+                    code: KUMI-0002
+                    status: 401
+                    title: Unauthenticated
+                    type: https://kumi.dev/errors/KUMI-0002
+                KUMI-0013:
+                  summary: Tenant not resolved
+                  value:
+                    code: KUMI-0013
+                    status: 401
+                    title: Tenant not resolved
+                    type: https://kumi.dev/errors/KUMI-0013
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0002
+                          - KUMI-0013
+                        type: string
+                    type: object
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0003:
+                  summary: Module not contracted
+                  value:
+                    code: KUMI-0003
+                    status: 403
+                    title: Module not contracted
+                    type: https://kumi.dev/errors/KUMI-0003
+                KUMI-0004:
+                  summary: Insufficient scope
+                  value:
+                    code: KUMI-0004
+                    status: 403
+                    title: Insufficient scope
+                    type: https://kumi.dev/errors/KUMI-0004
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0003
+                          - KUMI-0004
+                        type: string
+                    type: object
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0005:
+                  summary: Resource not found
+                  value:
+                    code: KUMI-0005
+                    status: 404
+                    title: Resource not found
+                    type: https://kumi.dev/errors/KUMI-0005
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0005
+                        type: string
+                    type: object
+          description: Not Found
+        "429":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0012:
+                  summary: Quota exceeded
+                  value:
+                    code: KUMI-0012
+                    status: 429
+                    title: Quota exceeded
+                    type: https://kumi.dev/errors/KUMI-0012
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0012
+                        type: string
+                    type: object
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0014:
+                  summary: Internal error
+                  value:
+                    code: KUMI-0014
+                    status: 500
+                    title: Internal error
+                    type: https://kumi.dev/errors/KUMI-0014
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0014
+                        type: string
+                    type: object
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0015:
+                  summary: Service unavailable
+                  value:
+                    code: KUMI-0015
+                    status: 503
+                    title: Service unavailable
+                    type: https://kumi.dev/errors/KUMI-0015
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0015
+                        type: string
+                    type: object
+          description: Service Unavailable
+      security:
+        - bearerAuth:
+            - nagare:events:read
+      summary: Get a retained event
+      tags:
+        - events
+      x-kumi-error-codes:
+        - KUMI-0001
+        - KUMI-0002
+        - KUMI-0003
+        - KUMI-0004
+        - KUMI-0005
+        - KUMI-0012
+        - KUMI-0013
+        - KUMI-0014
+        - KUMI-0015
+      x-kumi-surface: query
+  /nagare/v1/events/{event_id}/redeliver:
+    post:
+      description: "Creates the delivery of a retained event, or sends the existing one again with the same `webhook-id`: a `delivered` or `dead` one goes back to `pending` with its attempts and expiry reset, a `pending` one is moved to now. The subscription must receive the event type (`422` `NAGARE-0007`) and not be disabled (`409` `NAGARE-0006`); a delivery being sent at this moment is `409` `NAGARE-0004`."
+      operationId: redeliverEvent
+      parameters:
+        - description: Event id
+          in: path
+          name: event_id
+          required: true
+          schema:
+            description: Event id
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RedeliverRequest"
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Delivery"
+          description: Accepted
+        "400":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0001:
+                  summary: Validation failed
+                  value:
+                    code: KUMI-0001
+                    status: 400
+                    title: Validation failed
+                    type: https://kumi.dev/errors/KUMI-0001
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0001
+                        type: string
+                    type: object
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0002:
+                  summary: Unauthenticated
+                  value:
+                    code: KUMI-0002
+                    status: 401
+                    title: Unauthenticated
+                    type: https://kumi.dev/errors/KUMI-0002
+                KUMI-0013:
+                  summary: Tenant not resolved
+                  value:
+                    code: KUMI-0013
+                    status: 401
+                    title: Tenant not resolved
+                    type: https://kumi.dev/errors/KUMI-0013
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0002
+                          - KUMI-0013
+                        type: string
+                    type: object
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0003:
+                  summary: Module not contracted
+                  value:
+                    code: KUMI-0003
+                    status: 403
+                    title: Module not contracted
+                    type: https://kumi.dev/errors/KUMI-0003
+                KUMI-0004:
+                  summary: Insufficient scope
+                  value:
+                    code: KUMI-0004
+                    status: 403
+                    title: Insufficient scope
+                    type: https://kumi.dev/errors/KUMI-0004
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0003
+                          - KUMI-0004
+                        type: string
+                    type: object
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0005:
+                  summary: Resource not found
+                  value:
+                    code: KUMI-0005
+                    status: 404
+                    title: Resource not found
+                    type: https://kumi.dev/errors/KUMI-0005
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0005
+                        type: string
+                    type: object
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              examples:
+                NAGARE-0004:
+                  summary: Delivery not retryable
+                  value:
+                    code: NAGARE-0004
+                    status: 409
+                    title: Delivery not retryable
+                    type: https://kumi.dev/errors/NAGARE-0004
+                NAGARE-0006:
+                  summary: Subscription disabled
+                  value:
+                    code: NAGARE-0006
+                    status: 409
+                    title: Subscription disabled
+                    type: https://kumi.dev/errors/NAGARE-0006
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - NAGARE-0004
+                          - NAGARE-0006
+                        type: string
+                    type: object
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              examples:
+                NAGARE-0007:
+                  summary: Event type not subscribed
+                  value:
+                    code: NAGARE-0007
+                    status: 422
+                    title: Event type not subscribed
+                    type: https://kumi.dev/errors/NAGARE-0007
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - NAGARE-0007
+                        type: string
+                    type: object
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0012:
+                  summary: Quota exceeded
+                  value:
+                    code: KUMI-0012
+                    status: 429
+                    title: Quota exceeded
+                    type: https://kumi.dev/errors/KUMI-0012
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0012
+                        type: string
+                    type: object
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0014:
+                  summary: Internal error
+                  value:
+                    code: KUMI-0014
+                    status: 500
+                    title: Internal error
+                    type: https://kumi.dev/errors/KUMI-0014
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0014
+                        type: string
+                    type: object
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0015:
+                  summary: Service unavailable
+                  value:
+                    code: KUMI-0015
+                    status: 503
+                    title: Service unavailable
+                    type: https://kumi.dev/errors/KUMI-0015
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0015
+                        type: string
+                    type: object
+          description: Service Unavailable
+      security:
+        - bearerAuth:
+            - nagare:deliveries:write
+      summary: Send one event again to a subscription
+      tags:
+        - events
+      x-kumi-error-codes:
+        - KUMI-0001
+        - KUMI-0002
+        - KUMI-0003
+        - KUMI-0004
+        - KUMI-0005
+        - KUMI-0012
+        - KUMI-0013
+        - KUMI-0014
+        - KUMI-0015
+        - NAGARE-0004
+        - NAGARE-0006
+        - NAGARE-0007
+      x-kumi-surface: write
   /nagare/v1/subscriptions:
     get:
       operationId: listSubscriptions
@@ -1422,7 +2244,7 @@ paths:
         - KUMI-0015
       x-kumi-surface: query
     patch:
-      description: "Only the fields sent change. `status: paused` stops sending; new deliveries keep being created and wait, and still become `dead` 72 h after they were created."
+      description: "Only the fields sent change. `status: paused` stops sending; new deliveries keep being created and wait, and still become `dead` 72 h after they were created. `status: active` on a `disabled` subscription turns it back on with a fresh failure count; call `recover` for what it missed."
       operationId: updateSubscription
       parameters:
         - description: Subscription id
@@ -2331,6 +3153,234 @@ paths:
         - KUMI-0015
         - NAGARE-0004
       x-kumi-surface: write
+  /nagare/v1/subscriptions/{subscription_id}/recover:
+    post:
+      description: "Every retained event whose `time` is in `[since, until)`, that the subscription receives and that happened after it was created, is sent again, delivered or not, with the same `webhook-id`. A missing delivery is created; a `delivered` or `dead` one goes back to `pending` with its attempts and expiry reset; a `pending` one is left as it is, so calling again is safe. Up to 10 000 events per call: while `has_more`, call again with `since` = `next_since`. A disabled subscription is `409` `NAGARE-0006`: set it `active` first."
+      operationId: recoverEvents
+      parameters:
+        - description: Subscription id
+          in: path
+          name: subscription_id
+          required: true
+          schema:
+            description: Subscription id
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecoverRequest"
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoverResult"
+          description: Accepted
+        "400":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0001:
+                  summary: Validation failed
+                  value:
+                    code: KUMI-0001
+                    status: 400
+                    title: Validation failed
+                    type: https://kumi.dev/errors/KUMI-0001
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0001
+                        type: string
+                    type: object
+          description: Bad Request
+        "401":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0002:
+                  summary: Unauthenticated
+                  value:
+                    code: KUMI-0002
+                    status: 401
+                    title: Unauthenticated
+                    type: https://kumi.dev/errors/KUMI-0002
+                KUMI-0013:
+                  summary: Tenant not resolved
+                  value:
+                    code: KUMI-0013
+                    status: 401
+                    title: Tenant not resolved
+                    type: https://kumi.dev/errors/KUMI-0013
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0002
+                          - KUMI-0013
+                        type: string
+                    type: object
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0003:
+                  summary: Module not contracted
+                  value:
+                    code: KUMI-0003
+                    status: 403
+                    title: Module not contracted
+                    type: https://kumi.dev/errors/KUMI-0003
+                KUMI-0004:
+                  summary: Insufficient scope
+                  value:
+                    code: KUMI-0004
+                    status: 403
+                    title: Insufficient scope
+                    type: https://kumi.dev/errors/KUMI-0004
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0003
+                          - KUMI-0004
+                        type: string
+                    type: object
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0005:
+                  summary: Resource not found
+                  value:
+                    code: KUMI-0005
+                    status: 404
+                    title: Resource not found
+                    type: https://kumi.dev/errors/KUMI-0005
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0005
+                        type: string
+                    type: object
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              examples:
+                NAGARE-0006:
+                  summary: Subscription disabled
+                  value:
+                    code: NAGARE-0006
+                    status: 409
+                    title: Subscription disabled
+                    type: https://kumi.dev/errors/NAGARE-0006
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - NAGARE-0006
+                        type: string
+                    type: object
+          description: Conflict
+        "429":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0012:
+                  summary: Quota exceeded
+                  value:
+                    code: KUMI-0012
+                    status: 429
+                    title: Quota exceeded
+                    type: https://kumi.dev/errors/KUMI-0012
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0012
+                        type: string
+                    type: object
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0014:
+                  summary: Internal error
+                  value:
+                    code: KUMI-0014
+                    status: 500
+                    title: Internal error
+                    type: https://kumi.dev/errors/KUMI-0014
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0014
+                        type: string
+                    type: object
+          description: Internal Server Error
+        "503":
+          content:
+            application/problem+json:
+              examples:
+                KUMI-0015:
+                  summary: Service unavailable
+                  value:
+                    code: KUMI-0015
+                    status: 503
+                    title: Service unavailable
+                    type: https://kumi.dev/errors/KUMI-0015
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Problem"
+                  - properties:
+                      code:
+                        enum:
+                          - KUMI-0015
+                        type: string
+                    type: object
+          description: Service Unavailable
+      security:
+        - bearerAuth:
+            - nagare:deliveries:write
+      summary: Send again every event of a period the subscription receives
+      tags:
+        - deliveries
+      x-kumi-error-codes:
+        - KUMI-0001
+        - KUMI-0002
+        - KUMI-0003
+        - KUMI-0004
+        - KUMI-0005
+        - KUMI-0012
+        - KUMI-0013
+        - KUMI-0014
+        - KUMI-0015
+        - NAGARE-0006
+      x-kumi-surface: write
   /nagare/v1/subscriptions/{subscription_id}/replays:
     post:
       description: Every `dead` delivery of the subscription whose event happened in `[since, until)` goes back to `pending`, up to 10 000 per call. Call again while `replayed` is 10 000.
@@ -2757,6 +3807,8 @@ tags:
     name: subscriptions
   - description: Each event sent to a subscription, its attempts, retry and replay.
     name: deliveries
+  - description: The tenant's events of the last 30 days, read by cursor, recovered and redelivered.
+    name: events
 webhooks:
   event:
     post:
@@ -2858,3 +3910,15 @@ x-kumi-errors:
     name: delivery_not_retryable
     status: 409
     title: Delivery not retryable
+  - code: NAGARE-0005
+    name: cursor_expired
+    status: 410
+    title: Cursor expired
+  - code: NAGARE-0006
+    name: subscription_disabled
+    status: 409
+    title: Subscription disabled
+  - code: NAGARE-0007
+    name: event_type_not_subscribed
+    status: 422
+    title: Event type not subscribed

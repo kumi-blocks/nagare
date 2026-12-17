@@ -34,6 +34,7 @@ var (
 
 type DispatchConfig struct {
 	Policy      domain.RetryPolicy
+	Disable     domain.DisablePolicy
 	Lease       time.Duration
 	MaxInFlight int
 	UserAgent   string
@@ -41,6 +42,7 @@ type DispatchConfig struct {
 
 type DispatchDeps struct {
 	Deliveries domain.DeliveryRepository
+	Disabler   *DisableSubscription
 	Cipher     domain.SecretCipher
 	Sender     domain.EndpointSender
 	Clock      clock.Clock
@@ -61,6 +63,9 @@ type DispatchDeliveries struct {
 func NewDispatchDeliveries(deps DispatchDeps, cfg DispatchConfig) (*DispatchDeliveries, error) {
 	if deps.Slots == nil || cap(deps.Slots) == 0 {
 		return nil, errors.New("webhooks: dispatch needs at least one slot")
+	}
+	if deps.Disabler == nil {
+		return nil, errors.New("webhooks: dispatch needs the subscription disabler")
 	}
 	if cfg.Lease <= 0 {
 		cfg.Lease = DefaultLease
@@ -154,7 +159,9 @@ func (uc *DispatchDeliveries) deliver(ctx context.Context, tenant tenancy.Tenant
 		return
 	}
 	span.SetAttributes(attribute.Int("http.response.status_code", outcome.ResponseStatus))
-	err = uc.record(context.WithoutCancel(ctx), due, outcome, logger)
+	if err = uc.record(context.WithoutCancel(ctx), due, outcome, logger); err != nil {
+		logger.ErrorContext(ctx, "delivery result not recorded", "error", err)
+	}
 }
 
 func (uc *DispatchDeliveries) buildRequest(ctx context.Context, tenant tenancy.Tenant, due domain.DueDelivery) (domain.WebhookRequest, error) {
@@ -203,20 +210,39 @@ func (uc *DispatchDeliveries) record(ctx context.Context, due domain.DueDelivery
 	if errors.Is(outcome.Err, errSigningSecretUnavailable) {
 		return nil
 	}
-	return uc.countFailure(ctx, due, now, logger)
-}
-
-func (uc *DispatchDeliveries) countFailure(ctx context.Context, due domain.DueDelivery, now time.Time, logger *slog.Logger) error {
-	failures, err := uc.deps.Deliveries.CountEndpointFailure(ctx, due.Delivery.SubscriptionID)
+	failure, err := uc.countFailure(ctx, due, now, logger)
 	if err != nil {
 		return err
 	}
-	until := uc.cfg.Policy.ComputeBlockedUntil(failures, now)
+	return uc.disableIfDue(ctx, due, outcome, failure, now, logger)
+}
+
+func (uc *DispatchDeliveries) countFailure(ctx context.Context, due domain.DueDelivery, now time.Time, logger *slog.Logger) (domain.EndpointFailure, error) {
+	failure, err := uc.deps.Deliveries.CountEndpointFailure(ctx, due.Delivery.SubscriptionID, now, uc.cfg.Disable.Gap)
+	if err != nil {
+		return failure, err
+	}
+	until := uc.cfg.Policy.ComputeBlockedUntil(failure.ConsecutiveFailures, now)
 	if until == nil {
+		return failure, nil
+	}
+	logger.WarnContext(ctx, "endpoint failing, probing one delivery at a time", "consecutive_failures", failure.ConsecutiveFailures, "blocked_until", *until)
+	return failure, uc.deps.Deliveries.BlockEndpoint(ctx, due.Delivery.SubscriptionID, *until)
+}
+
+// disableIfDue turns the subscription off on a 410 Gone or after the failure streak lasted the disable window.
+func (uc *DispatchDeliveries) disableIfDue(ctx context.Context, due domain.DueDelivery, outcome domain.AttemptOutcome, failure domain.EndpointFailure, now time.Time, logger *slog.Logger) error {
+	reason, ok := uc.cfg.Disable.DecideDisable(outcome, failure, now)
+	if !ok {
 		return nil
 	}
-	logger.WarnContext(ctx, "endpoint failing, probing one delivery at a time", "consecutive_failures", failures, "blocked_until", *until)
-	return uc.deps.Deliveries.BlockEndpoint(ctx, due.Delivery.SubscriptionID, *until)
+	_, disabled, err := uc.deps.Disabler.Execute(ctx, due.Delivery.SubscriptionID, reason)
+	if err != nil || !disabled {
+		return err
+	}
+	logger.WarnContext(ctx, "subscription disabled", "reason", string(reason), "status_code", outcome.ResponseStatus,
+		"failing_since", failure.FailingSince, "consecutive_failures", failure.ConsecutiveFailures)
+	return nil
 }
 
 // restoreEventTrace makes the attempt a child of the event's trace, so one trace shows the write in the block,

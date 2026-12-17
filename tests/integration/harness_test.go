@@ -57,7 +57,7 @@ const (
 	kuraSource       = "/kura"
 )
 
-var allScopes = []string{"nagare:subscriptions:read", "nagare:subscriptions:write", "nagare:deliveries:read", "nagare:deliveries:write"}
+var allScopes = []string{"nagare:subscriptions:read", "nagare:subscriptions:write", "nagare:deliveries:read", "nagare:deliveries:write", "nagare:events:read"}
 
 type nagare struct {
 	t        *testing.T
@@ -349,6 +349,7 @@ const (
 	modeDown
 	modeDrop
 	modeHang
+	modeGone
 )
 
 // endpoint is a client's webhook receiver: it verifies each request as the Standard Webhooks libraries do and
@@ -408,6 +409,9 @@ func (e *endpoint) serve(w http.ResponseWriter, r *http.Request) {
 	switch endpointMode(e.mode.Load()) {
 	case modeDown:
 		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	case modeGone:
+		w.WriteHeader(http.StatusGone)
 		return
 	case modeDrop:
 		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {

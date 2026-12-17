@@ -39,6 +39,26 @@ func buildRetryPolicy(cfg Config) domain.RetryPolicy {
 	return policy
 }
 
+func buildDisablePolicy(cfg Config) domain.DisablePolicy {
+	policy := domain.DefaultDisablePolicy()
+	if cfg.DisableAfter > 0 {
+		policy.After = cfg.DisableAfter
+	}
+	return policy
+}
+
+func newIngestEvent(store *webhookspg.Store, catalog domain.Catalog, clk clock.Clock, cfg Config) *command.IngestEvent {
+	return command.NewIngestEvent(command.IngestEventDeps{
+		UnitOfWork:    store,
+		Subscriptions: store,
+		Deliveries:    store,
+		Catalog:       catalog,
+		IDs:           ids.NewGenerator(clk),
+		Clock:         clk,
+		MaxAge:        cfg.DeliveryMaxAge,
+	})
+}
+
 func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.URLGuard, license httpapi.LicenseGate, cfg Config, logger *slog.Logger) (*httpapi.WebhookRoutes, error) {
 	catalog, err := domain.LoadCatalog()
 	if err != nil {
@@ -46,6 +66,16 @@ func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.U
 	}
 	store := webhookspg.NewStore(db)
 	clk := clock.System()
+	eventDeliveries := command.EventDeliveryDeps{
+		UnitOfWork:    store,
+		Subscriptions: store,
+		Deliveries:    store,
+		Events:        store,
+		IDs:           ids.NewGenerator(clk),
+		Clock:         clk,
+		MaxAge:        cfg.DeliveryMaxAge,
+		Retention:     cfg.Retention,
+	}
 	return httpapi.NewWebhookRoutes(httpapi.UseCases{
 		ListEventTypes: query.NewListEventTypes(catalog),
 		CreateSubscription: command.NewCreateSubscription(command.CreateSubscriptionDeps{
@@ -68,6 +98,10 @@ func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.U
 		GetDelivery:          query.NewGetDelivery(store),
 		RetryDelivery:        command.NewRetryDelivery(store, clk, cfg.DeliveryMaxAge),
 		ReplayDeadDeliveries: command.NewReplayDeadDeliveries(store, clk, cfg.DeliveryMaxAge),
+		ReadEventStream:      query.NewReadEventStream(store, clk, cfg.Retention, query.DefaultStreamPollInterval),
+		GetEvent:             query.NewGetEvent(store, clk, cfg.Retention),
+		RecoverEvents:        command.NewRecoverEvents(eventDeliveries),
+		RedeliverEvent:       command.NewRedeliverEvent(eventDeliveries),
 	}, license, logger), nil
 }
 
@@ -76,18 +110,7 @@ func NewIngestConsumer(db *pgstore.DB, cfg Config, resolver tenancy.Resolver, lo
 	if err != nil {
 		return nil, err
 	}
-	store := webhookspg.NewStore(db)
-	clk := clock.System()
-	ingest := command.NewIngestEvent(command.IngestEventDeps{
-		UnitOfWork:    store,
-		Subscriptions: store,
-		Deliveries:    store,
-		Catalog:       catalog,
-		IDs:           ids.NewGenerator(clk),
-		Clock:         clk,
-		MaxAge:        cfg.DeliveryMaxAge,
-	})
-	ingester := eventsapi.NewIngester(ingest, logger)
+	ingester := eventsapi.NewIngester(newIngestEvent(webhookspg.NewStore(db), catalog, clock.System(), cfg), logger)
 	consumerCfg := consumer.Config{
 		Name:    eventsapi.ConsumerName + cfg.KafkaGroupSuffix,
 		Brokers: cfg.KafkaBrokers,
@@ -99,16 +122,31 @@ func NewIngestConsumer(db *pgstore.DB, cfg Config, resolver tenancy.Resolver, lo
 }
 
 func NewDispatchLoop(db *pgstore.DB, cipher domain.SecretCipher, sender domain.EndpointSender, slots chan struct{}, cfg Config, userAgent string, logger *slog.Logger) (TenantLoop, error) {
+	catalog, err := domain.LoadCatalog()
+	if err != nil {
+		return TenantLoop{}, err
+	}
+	store := webhookspg.NewStore(db)
+	clk := clock.System()
+	disabler := command.NewDisableSubscription(command.DisableSubscriptionDeps{
+		UnitOfWork:    store,
+		Subscriptions: store,
+		Ingest:        newIngestEvent(store, catalog, clk, cfg),
+		IDs:           ids.NewGenerator(clk),
+		Clock:         clk,
+	})
 	dispatch, err := command.NewDispatchDeliveries(command.DispatchDeps{
-		Deliveries: webhookspg.NewStore(db),
+		Deliveries: store,
+		Disabler:   disabler,
 		Cipher:     cipher,
 		Sender:     sender,
-		Clock:      clock.System(),
+		Clock:      clk,
 		Random:     mathrand.Float64,
 		Slots:      slots,
 		Logger:     logger,
 	}, command.DispatchConfig{
 		Policy:      buildRetryPolicy(cfg),
+		Disable:     buildDisablePolicy(cfg),
 		Lease:       cfg.Lease,
 		MaxInFlight: cfg.MaxInFlight,
 		UserAgent:   userAgent,

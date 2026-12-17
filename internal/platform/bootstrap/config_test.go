@@ -17,6 +17,7 @@ func newValidDeliveryConfig() Config {
 		CircuitBaseDelay:    30 * time.Second,
 		CircuitMaxDelay:     30 * time.Minute,
 		DeliveryMaxAge:      72 * time.Hour,
+		DisableAfter:        120 * time.Hour,
 	}
 }
 
@@ -35,6 +36,7 @@ func TestCheckDeliveryConfigRefusesSettingsThatBreakTheRetries(t *testing.T) {
 		"NAGARE_DELIVERY_MAX_AGE":  func(c *Config) { c.DeliveryMaxAge = 0 },
 		"NAGARE_MAX_IN_FLIGHT":     func(c *Config) { c.MaxInFlight = 0 },
 		"NAGARE_LEASE":             func(c *Config) { c.Lease = 5 * time.Second },
+		"NAGARE_DISABLE_AFTER":     func(c *Config) { c.DisableAfter = -time.Hour },
 	}
 	for name, change := range cases {
 		cfg := newValidDeliveryConfig()

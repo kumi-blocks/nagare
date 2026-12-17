@@ -58,3 +58,16 @@ func (fs Filters) ToStrings() []string {
 	}
 	return values
 }
+
+// SplitForQuery returns the exact types and the prefixes, with their trailing dot, a store matches the filters with.
+func (fs Filters) SplitForQuery() (exact []string, prefixes []string) {
+	exact, prefixes = []string{}, []string{}
+	for _, f := range fs {
+		if prefix, ok := strings.CutSuffix(string(f), wildcardSuffix); ok {
+			prefixes = append(prefixes, prefix+".")
+			continue
+		}
+		exact = append(exact, string(f))
+	}
+	return exact, prefixes
+}
