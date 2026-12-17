@@ -4,17 +4,17 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/kumi-labs/kumi-core/go/errs"
-	"github.com/kumi-labs/kumi-core/go/page"
-	pgstore "github.com/kumi-labs/kumi-store/go/postgres"
+	"github.com/kumi-blocks/libs/kumi-core/go/errs"
+	"github.com/kumi-blocks/libs/kumi-core/go/page"
+	pgstore "github.com/kumi-blocks/libs/kumi-store/go/postgres"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 )
 
-const instrumentationName = "github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/postgres"
+const instrumentationName = "github.com/kumi-blocks/nagare/internal/webhooks/adapters/postgres"
 
 var tracer = otel.Tracer(instrumentationName)
 

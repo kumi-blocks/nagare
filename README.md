@@ -14,7 +14,7 @@ Binário do Nagare, o hub de streaming da plataforma. Nesta primeira versão ele
 
 ## Contrato (`api/`)
 
-O contrato mora aqui (ADR-0009): `api/openapi/nagare-webhooks.v1.yaml` e `api/errors.yaml` (códigos `NAGARE-*`). O módulo Go gerado é `github.com/kumi-labs/platform-nagare/api/gen/go` (`errcodes` e `webhooks/v1/rest`).
+O contrato mora aqui (ADR-0009): `api/openapi/nagare-webhooks.v1.yaml` e `api/errors.yaml` (códigos `NAGARE-*`). O módulo Go gerado é `github.com/kumi-blocks/nagare/api/gen/go` (`errcodes` e `webhooks/v1/rest`).
 
 | Comando | O que faz |
 |---|---|

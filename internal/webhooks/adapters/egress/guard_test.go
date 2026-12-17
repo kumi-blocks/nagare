@@ -6,9 +6,9 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/kumi-labs/kumi-core/go/errs"
+	"github.com/kumi-blocks/libs/kumi-core/go/errs"
 
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 )
 
 func newTestPolicy(t *testing.T, allowed []string, answers map[string][]string) *Policy {

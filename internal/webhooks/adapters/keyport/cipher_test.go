@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kumi-labs/kumi-core/go/ids"
-	"github.com/kumi-labs/kumi-keys/go/keys/keystest"
+	"github.com/kumi-blocks/libs/kumi-core/go/ids"
+	"github.com/kumi-blocks/libs/kumi-keys/go/keys/keystest"
 
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/localkey"
+	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/localkey"
 )
 
 func newLegacyLocal(t *testing.T) *localkey.Cipher {

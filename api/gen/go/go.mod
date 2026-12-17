@@ -1,4 +1,4 @@
-module github.com/kumi-labs/platform-nagare/api/gen/go
+module github.com/kumi-blocks/nagare/api/gen/go
 
 go 1.27.0
 

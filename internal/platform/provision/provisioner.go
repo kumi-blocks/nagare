@@ -8,13 +8,13 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/kumi-labs/kumi-tenancy/go/provisioning"
-	"github.com/kumi-labs/kumi-tenancy/go/tenancy"
-	tenantsrest "github.com/kumi-labs/platform-hashira/api/gen/go/tenants/v1/rest"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/provisioning"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
+	tenantsrest "github.com/kumi-blocks/libs/kumi-hashira-client/go/tenants/v1/rest"
 
-	"github.com/kumi-labs/platform-nagare/internal/platform/migrate"
-	"github.com/kumi-labs/platform-nagare/internal/platform/registry"
-	"github.com/kumi-labs/platform-nagare/migrations"
+	"github.com/kumi-blocks/nagare/internal/platform/migrate"
+	"github.com/kumi-blocks/nagare/internal/platform/registry"
+	"github.com/kumi-blocks/nagare/migrations"
 )
 
 var _ provisioning.Provisioner = (*Provisioner)(nil)

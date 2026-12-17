@@ -13,14 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kumi-labs/kumi-keys/go/keys"
-	keyslocal "github.com/kumi-labs/kumi-keys/go/keys/localkey"
-	"github.com/kumi-labs/kumi-testkit/go/pgtest"
-	"github.com/kumi-labs/kumi-testkit/go/tenanttest"
+	"github.com/kumi-blocks/libs/kumi-keys/go/keys"
+	keyslocal "github.com/kumi-blocks/libs/kumi-keys/go/keys/localkey"
+	"github.com/kumi-blocks/libs/kumi-testkit/go/pgtest"
+	"github.com/kumi-blocks/libs/kumi-testkit/go/tenanttest"
 
-	"github.com/kumi-labs/platform-nagare/internal/platform/migrate"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/keyport"
-	"github.com/kumi-labs/platform-nagare/migrations"
+	"github.com/kumi-blocks/nagare/internal/platform/migrate"
+	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/keyport"
+	"github.com/kumi-blocks/nagare/migrations"
 )
 
 func TestASingleTenantInstallDeliversWithoutHashiraOrVault(t *testing.T) {

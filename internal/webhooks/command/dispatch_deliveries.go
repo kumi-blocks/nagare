@@ -7,13 +7,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kumi-labs/kumi-core/go/clock"
-	"github.com/kumi-labs/kumi-tenancy/go/tenancy"
+	"github.com/kumi-blocks/libs/kumi-core/go/clock"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 )
 
 const (

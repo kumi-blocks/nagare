@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   release:
-    uses: kumi-labs/kumi-tools/.github/workflows/release-pipeline.yml@main
+    uses: kumi-blocks/tools/.github/workflows/release-pipeline.yml@main
     permissions:
       contents: write
       packages: write

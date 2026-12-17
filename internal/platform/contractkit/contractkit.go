@@ -4,9 +4,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/kumi-labs/kumi-core/go/ids"
-	"github.com/kumi-labs/kumi-core/go/page"
-	webhooksrest "github.com/kumi-labs/platform-nagare/api/gen/go/webhooks/v1/rest"
+	"github.com/kumi-blocks/libs/kumi-core/go/ids"
+	"github.com/kumi-blocks/libs/kumi-core/go/page"
+	webhooksrest "github.com/kumi-blocks/nagare/api/gen/go/webhooks/v1/rest"
 )
 
 func ToID(id ids.UUID) webhooksrest.Id {

@@ -8,12 +8,12 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/kumi-labs/platform-nagare/internal/platform/httpkit"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/command"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/query"
+	"github.com/kumi-blocks/nagare/internal/platform/httpkit"
+	"github.com/kumi-blocks/nagare/internal/webhooks/command"
+	"github.com/kumi-blocks/nagare/internal/webhooks/query"
 )
 
-var webhooksTracer = otel.Tracer("github.com/kumi-labs/platform-nagare/internal/webhooks/httpapi")
+var webhooksTracer = otel.Tracer("github.com/kumi-blocks/nagare/internal/webhooks/httpapi")
 
 type UseCases struct {
 	ListEventTypes       *query.ListEventTypes

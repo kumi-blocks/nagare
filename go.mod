@@ -1,4 +1,4 @@
-module github.com/kumi-labs/platform-nagare
+module github.com/kumi-blocks/nagare
 
 go 1.27.0
 
@@ -7,16 +7,16 @@ toolchain go1.27.5
 require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/kumi-labs/kumi-auth/go v0.1.0
-	github.com/kumi-labs/kumi-core/go v0.1.0
-	github.com/kumi-labs/kumi-events/go v0.1.0
-	github.com/kumi-labs/kumi-keys/go v0.1.0
-	github.com/kumi-labs/kumi-runtime/go v0.2.0
-	github.com/kumi-labs/kumi-store/go v0.1.0
-	github.com/kumi-labs/kumi-tenancy/go v0.1.0
-	github.com/kumi-labs/kumi-testkit/go v0.1.0
-	github.com/kumi-labs/platform-hashira/api/gen/go v0.1.0
-	github.com/kumi-labs/platform-nagare/api/gen/go v0.1.0
+	github.com/kumi-blocks/libs/kumi-auth/go v0.1.0
+	github.com/kumi-blocks/libs/kumi-core/go v0.1.0
+	github.com/kumi-blocks/libs/kumi-events/go v0.1.0
+	github.com/kumi-blocks/libs/kumi-hashira-client/go v0.1.0
+	github.com/kumi-blocks/libs/kumi-keys/go v0.1.0
+	github.com/kumi-blocks/libs/kumi-runtime/go v0.2.0
+	github.com/kumi-blocks/libs/kumi-store/go v0.1.0
+	github.com/kumi-blocks/libs/kumi-tenancy/go v0.1.0
+	github.com/kumi-blocks/libs/kumi-testkit/go v0.1.0
+	github.com/kumi-blocks/nagare/api/gen/go v0.1.0
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/twmb/franz-go v1.22.4
@@ -113,6 +113,22 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-replace github.com/kumi-labs/platform-nagare/api/gen/go => ./api/gen/go
+replace github.com/kumi-blocks/nagare/api/gen/go => ./api/gen/go
 
-replace github.com/kumi-labs/kumi-keys/go => ../../libs/kumi-keys/go
+replace github.com/kumi-blocks/libs/kumi-keys/go => ./../libs/kumi-keys/go
+
+replace github.com/kumi-blocks/libs/kumi-auth/go => ./../libs/kumi-auth/go
+
+replace github.com/kumi-blocks/libs/kumi-core/go => ./../libs/kumi-core/go
+
+replace github.com/kumi-blocks/libs/kumi-events/go => ./../libs/kumi-events/go
+
+replace github.com/kumi-blocks/libs/kumi-hashira-client/go => ./../libs/kumi-hashira-client/go
+
+replace github.com/kumi-blocks/libs/kumi-runtime/go => ./../libs/kumi-runtime/go
+
+replace github.com/kumi-blocks/libs/kumi-store/go => ./../libs/kumi-store/go
+
+replace github.com/kumi-blocks/libs/kumi-tenancy/go => ./../libs/kumi-tenancy/go
+
+replace github.com/kumi-blocks/libs/kumi-testkit/go => ./../libs/kumi-testkit/go

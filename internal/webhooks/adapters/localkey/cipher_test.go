@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kumi-labs/kumi-core/go/ids"
+	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 )
 
 func newTestCipher(t *testing.T, version int) *Cipher {

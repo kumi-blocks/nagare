@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kumi-labs/kumi-core/go/ids"
-	"github.com/kumi-labs/kumi-tenancy/go/tenancy"
+	"github.com/kumi-blocks/libs/kumi-core/go/ids"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 
-	webhooksrest "github.com/kumi-labs/platform-nagare/api/gen/go/webhooks/v1/rest"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/postgres"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
+	webhooksrest "github.com/kumi-blocks/nagare/api/gen/go/webhooks/v1/rest"
+	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/postgres"
+	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 )
 
 func TestADeliveryBeingSentIsNeitherRetriedNorOverwrittenByAStaleWorker(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kumi-labs/kumi-core/go/ids"
+	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 

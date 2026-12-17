@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/kumi-labs/kumi-core/go/errs"
+	"github.com/kumi-blocks/libs/kumi-core/go/errs"
 )
 
 const maxBodyBytes = 1 << 20

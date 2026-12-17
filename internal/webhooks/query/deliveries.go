@@ -3,10 +3,10 @@ package query
 import (
 	"context"
 
-	"github.com/kumi-labs/kumi-core/go/ids"
-	"github.com/kumi-labs/kumi-core/go/page"
+	"github.com/kumi-blocks/libs/kumi-core/go/ids"
+	"github.com/kumi-blocks/libs/kumi-core/go/page"
 
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 )
 
 type ListDeliveriesInput struct {

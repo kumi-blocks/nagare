@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 )
 
 const (

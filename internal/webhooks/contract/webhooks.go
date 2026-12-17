@@ -3,11 +3,11 @@ package contract
 import (
 	"time"
 
-	"github.com/kumi-labs/kumi-core/go/page"
-	webhooksrest "github.com/kumi-labs/platform-nagare/api/gen/go/webhooks/v1/rest"
+	"github.com/kumi-blocks/libs/kumi-core/go/page"
+	webhooksrest "github.com/kumi-blocks/nagare/api/gen/go/webhooks/v1/rest"
 
-	"github.com/kumi-labs/platform-nagare/internal/platform/contractkit"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/platform/contractkit"
+	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 )
 
 func ToEventTypeList(types []domain.EventType) webhooksrest.EventTypeList {

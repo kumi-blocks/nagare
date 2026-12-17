@@ -3,13 +3,13 @@ package query
 import (
 	"context"
 
-	"github.com/kumi-labs/kumi-core/go/errs"
+	"github.com/kumi-blocks/libs/kumi-core/go/errs"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
-var webhooksTracer = otel.Tracer("github.com/kumi-labs/platform-nagare/internal/webhooks/query")
+var webhooksTracer = otel.Tracer("github.com/kumi-blocks/nagare/internal/webhooks/query")
 
 func startWebhooksSpan(ctx context.Context, useCase string) (context.Context, trace.Span) {
 	return webhooksTracer.Start(ctx, "query."+useCase)

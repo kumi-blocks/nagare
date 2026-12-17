@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM golang:1.27.5-alpine AS build
 WORKDIR /src
-ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-trimpath GOWORK=off GOPRIVATE=github.com/kumi-labs/*
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-trimpath GOWORK=off GOPRIVATE=github.com/kumi-blocks/*
 RUN apk add --no-cache git
 COPY go.mod go.sum ./
 COPY api/gen/go api/gen/go

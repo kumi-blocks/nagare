@@ -19,7 +19,7 @@ permissions:
 jobs:
   go:
     if: ${{ !github.event.pull_request.draft && (github.base_ref != 'main' || startsWith(github.head_ref, 'hotfix/')) }}
-    uses: kumi-labs/kumi-tools/.github/workflows/go-ci.yml@develop
+    uses: kumi-blocks/tools/.github/workflows/go-ci.yml@develop
     with:
       integration-targets: '["test-integration"]'
     secrets: inherit
@@ -37,7 +37,7 @@ jobs:
   cd:
     needs: [go, ci-ok]
     if: ${{ !failure() && !cancelled() && !github.event.pull_request.draft && (github.base_ref == 'develop' || github.ref == 'refs/heads/develop') }}
-    uses: kumi-labs/kumi-tools/.github/workflows/cd.yml@develop
+    uses: kumi-blocks/tools/.github/workflows/cd.yml@develop
     permissions:
       contents: read
       packages: write

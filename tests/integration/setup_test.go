@@ -13,15 +13,15 @@ import (
 	"os"
 	"testing"
 
-	"github.com/kumi-labs/kumi-testkit/go"
-	"github.com/kumi-labs/kumi-testkit/go/kafkatest"
-	"github.com/kumi-labs/kumi-testkit/go/pgtest"
-	"github.com/kumi-labs/kumi-testkit/go/tenanttest"
+	"github.com/kumi-blocks/libs/kumi-testkit/go"
+	"github.com/kumi-blocks/libs/kumi-testkit/go/kafkatest"
+	"github.com/kumi-blocks/libs/kumi-testkit/go/pgtest"
+	"github.com/kumi-blocks/libs/kumi-testkit/go/tenanttest"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	"github.com/kumi-labs/platform-nagare/internal/platform/migrate"
-	"github.com/kumi-labs/platform-nagare/migrations"
+	"github.com/kumi-blocks/nagare/internal/platform/migrate"
+	"github.com/kumi-blocks/nagare/migrations"
 )
 
 const (

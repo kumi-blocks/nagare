@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kumi-labs/platform-nagare/internal/platform/bootstrap"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/platform/bootstrap"
+	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 )
 
 func TestARewrapMovesLegacyVaultSecretsToTheKeyPortAndDeliveriesStillSign(t *testing.T) {

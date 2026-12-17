@@ -11,12 +11,12 @@ import (
 	"syscall"
 	"text/tabwriter"
 
-	"github.com/kumi-labs/kumi-runtime/go/config"
-	"github.com/kumi-labs/kumi-tenancy/go/tenancy"
+	"github.com/kumi-blocks/libs/kumi-runtime/go/config"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 
-	"github.com/kumi-labs/platform-nagare/internal/platform/bootstrap"
-	"github.com/kumi-labs/platform-nagare/internal/platform/migrate"
-	"github.com/kumi-labs/platform-nagare/migrations"
+	"github.com/kumi-blocks/nagare/internal/platform/bootstrap"
+	"github.com/kumi-blocks/nagare/internal/platform/migrate"
+	"github.com/kumi-blocks/nagare/migrations"
 )
 
 const migrateUsage = "usage: platform-nagare migrate <up|status>"

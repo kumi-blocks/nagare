@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kumi-labs/kumi-core/go/ids"
+	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/localkey"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/vault"
+	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/localkey"
+	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/vault"
 )
 
 func buildLookup(env map[string]string) func(string) (string, bool) {

@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/kumi-labs/kumi-runtime/go/config"
+	"github.com/kumi-blocks/libs/kumi-runtime/go/config"
 )
 
 const healthTimeout = 3 * time.Second

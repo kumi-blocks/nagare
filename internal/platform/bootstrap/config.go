@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/kumi-labs/kumi-auth/go/auth"
-	"github.com/kumi-labs/kumi-store/go/postgres"
-	"github.com/kumi-labs/kumi-tenancy/go/hashira"
-	"github.com/kumi-labs/kumi-tenancy/go/tenancy"
+	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
+	"github.com/kumi-blocks/libs/kumi-store/go/postgres"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/hashira"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/localkey"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/adapters/vault"
+	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/localkey"
+	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/vault"
 )
 
 type Config struct {

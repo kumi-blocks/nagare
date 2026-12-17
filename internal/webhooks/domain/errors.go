@@ -1,8 +1,8 @@
 package domain
 
 import (
-	"github.com/kumi-labs/kumi-core/go/errs"
-	"github.com/kumi-labs/platform-nagare/api/gen/go/errcodes"
+	"github.com/kumi-blocks/libs/kumi-core/go/errs"
+	"github.com/kumi-blocks/nagare/api/gen/go/errcodes"
 )
 
 var (

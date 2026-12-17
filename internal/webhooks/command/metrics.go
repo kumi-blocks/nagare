@@ -25,7 +25,7 @@ type dispatchMetrics struct {
 }
 
 func newDispatchMetrics() (dispatchMetrics, error) {
-	meter := otel.Meter("github.com/kumi-labs/platform-nagare/internal/webhooks/command")
+	meter := otel.Meter("github.com/kumi-blocks/nagare/internal/webhooks/command")
 	attempts, err := meter.Int64Counter(DeliveriesMetric, metric.WithDescription("Delivery attempts by result: delivered, retry or dead."))
 	if err != nil {
 		return dispatchMetrics{}, err

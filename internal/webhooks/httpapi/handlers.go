@@ -4,14 +4,14 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/kumi-labs/kumi-core/go/page"
-	webhooksrest "github.com/kumi-labs/platform-nagare/api/gen/go/webhooks/v1/rest"
+	"github.com/kumi-blocks/libs/kumi-core/go/page"
+	webhooksrest "github.com/kumi-blocks/nagare/api/gen/go/webhooks/v1/rest"
 
-	"github.com/kumi-labs/platform-nagare/internal/platform/httpkit"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/command"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/contract"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/domain"
-	"github.com/kumi-labs/platform-nagare/internal/webhooks/query"
+	"github.com/kumi-blocks/nagare/internal/platform/httpkit"
+	"github.com/kumi-blocks/nagare/internal/webhooks/command"
+	"github.com/kumi-blocks/nagare/internal/webhooks/contract"
+	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/webhooks/query"
 )
 
 const (
