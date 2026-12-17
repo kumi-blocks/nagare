@@ -220,8 +220,8 @@ func buildAuthentication(cfg auth.Config, resolver tenancy.Resolver, logger *slo
 	return authenticate, keys, err
 }
 
-// addKeyRotationWatcher drops the JWKS cache as soon as Kagi announces a rotation; without it, a new kid is fetched on first sight.
-func addKeyRotationWatcher(a *app.App, brokers []string, keys rotation.Invalidator) error {
+// addKeyRotationWatcher refreshes the JWKS as soon as Kagi announces a rotation; without it, a new kid is fetched on first sight.
+func addKeyRotationWatcher(a *app.App, brokers []string, keys rotation.Refresher) error {
 	if len(brokers) == 0 {
 		return nil
 	}
