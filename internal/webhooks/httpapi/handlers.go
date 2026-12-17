@@ -1,130 +1,193 @@
 package httpapi
 
 import (
-	"net/http"
+	"context"
+	"strconv"
 	"time"
 
+	"github.com/kumi-blocks/libs/kumi-core/go/errs"
+	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 	"github.com/kumi-blocks/libs/kumi-core/go/page"
-	webhooksrest "github.com/kumi-blocks/nagare/api/gen/go/webhooks/v1/rest"
 
-	"github.com/kumi-blocks/nagare/internal/platform/httpkit"
 	"github.com/kumi-blocks/nagare/internal/webhooks/command"
-	"github.com/kumi-blocks/nagare/internal/webhooks/contract"
 	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 	"github.com/kumi-blocks/nagare/internal/webhooks/query"
 )
 
 const (
-	maxURLLength     = 2048
-	cacheControl     = "Cache-Control"
 	noStore          = "no-store"
 	statusQueryParam = "status"
 )
 
-var (
-	allowedSubscriptionStatuses = []string{string(domain.SubscriptionActive), string(domain.SubscriptionPaused)}
-	allowedDeliveryStatuses     = []string{string(domain.DeliveryPending), string(domain.DeliveryDelivered), string(domain.DeliveryDead)}
-)
-
-func (h *WebhookRoutes) listEventTypes(w http.ResponseWriter, r *http.Request) error {
-	return h.respond(r.Context(), w, http.StatusOK, contract.ToEventTypeList(h.useCases.ListEventTypes.Execute()))
+type SubscriptionPath struct {
+	SubscriptionID string `path:"subscription_id" format:"uuid" doc:"Subscription id"`
 }
 
-func (h *WebhookRoutes) createSubscription(w http.ResponseWriter, r *http.Request) error {
-	var body webhooksrest.CreateSubscriptionRequest
-	if err := httpkit.DecodeBody(w, r, &body, "url", "event_types"); err != nil {
-		return err
-	}
-	var problems httpkit.FieldErrors
-	problems.CheckLength("url", body.Url, 1, maxURLLength)
-	description := readOptional(body.Description)
-	problems.CheckLength("description", description, 0, domain.MaxDescriptionLength)
-	if err := problems.ToError(); err != nil {
-		return err
-	}
-	filters, err := domain.ParseFilters(body.EventTypes)
-	if err != nil {
-		return err
-	}
-	out, err := h.useCases.CreateSubscription.Execute(r.Context(), command.CreateSubscriptionInput{URL: body.Url, EventTypes: filters, Description: description})
-	if err != nil {
-		return err
-	}
-	w.Header().Set(cacheControl, noStore)
-	return h.respond(r.Context(), w, http.StatusCreated, contract.ToSubscriptionWithSecret(out.Subscription, out.Secret))
+type DeliveryPath struct {
+	SubscriptionID string `path:"subscription_id" format:"uuid" doc:"Subscription id"`
+	DeliveryID     string `path:"delivery_id" format:"uuid" doc:"Delivery id"`
 }
 
-func (h *WebhookRoutes) listSubscriptions(w http.ResponseWriter, r *http.Request) error {
-	if err := httpkit.CheckQueryValues(r.URL.Query()); err != nil {
-		return err
-	}
-	req, err := page.ParseQuery(r.URL.Query(), nil)
-	if err != nil {
-		return err
-	}
-	found, err := h.useCases.ListSubscriptions.Execute(r.Context(), req)
-	if err != nil {
-		return err
-	}
-	return h.respond(r.Context(), w, http.StatusOK, contract.ToSubscriptionList(found))
+type PageQuery struct {
+	Limit  int32  `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Items per page"`
+	Cursor string `query:"cursor" doc:"Opaque value of page.next_cursor. Only valid with the same filters."`
 }
 
-func (h *WebhookRoutes) getSubscription(w http.ResponseWriter, r *http.Request) error {
-	id, err := httpkit.ReadPathID(r, "subscription_id")
-	if err != nil {
-		return err
-	}
-	sub, err := h.useCases.GetSubscription.Execute(r.Context(), id)
-	if err != nil {
-		return err
-	}
-	return h.respond(r.Context(), w, http.StatusOK, contract.ToSubscription(sub))
+type listEventTypesInput struct{}
+
+type eventTypesOutput struct {
+	Body EventTypeList
 }
 
-func (h *WebhookRoutes) updateSubscription(w http.ResponseWriter, r *http.Request) error {
-	id, err := httpkit.ReadPathID(r, "subscription_id")
-	if err != nil {
-		return err
-	}
-	change, err := readSubscriptionChange(w, r)
-	if err != nil {
-		return err
-	}
-	sub, err := h.useCases.UpdateSubscription.Execute(r.Context(), command.UpdateSubscriptionInput{SubscriptionID: id, Change: change})
-	if err != nil {
-		return err
-	}
-	return h.respond(r.Context(), w, http.StatusOK, contract.ToSubscription(sub))
+type createSubscriptionInput struct {
+	Body CreateSubscriptionRequest
 }
 
-func readSubscriptionChange(w http.ResponseWriter, r *http.Request) (domain.SubscriptionChange, error) {
-	var body webhooksrest.UpdateSubscriptionRequest
-	if err := httpkit.DecodeBody(w, r, &body); err != nil {
-		return domain.SubscriptionChange{}, err
+type createdSubscriptionOutput struct {
+	CacheControl string `header:"Cache-Control" doc:"no-store: the body carries a secret."`
+	Body         SubscriptionWithSecret
+}
+
+type listSubscriptionsInput struct {
+	PageQuery
+}
+
+type subscriptionListOutput struct {
+	Body SubscriptionList
+}
+
+type getSubscriptionInput struct {
+	SubscriptionPath
+}
+
+type subscriptionOutput struct {
+	Body Subscription
+}
+
+type updateSubscriptionInput struct {
+	SubscriptionPath
+	Body UpdateSubscriptionRequest
+}
+
+type deleteSubscriptionInput struct {
+	SubscriptionPath
+}
+
+type rotateSecretInput struct {
+	SubscriptionPath
+	Body *RotateSecretRequest `required:"false"`
+}
+
+type secretRotationOutput struct {
+	CacheControl string `header:"Cache-Control" doc:"no-store: the body carries a secret."`
+	Body         SecretRotation
+}
+
+type listDeliveriesInput struct {
+	SubscriptionPath
+	Status string `query:"status" enum:"pending,delivered,dead" doc:"Only deliveries in this status"`
+	PageQuery
+}
+
+type deliveryListOutput struct {
+	Body DeliveryList
+}
+
+type getDeliveryInput struct {
+	DeliveryPath
+}
+
+type deliveryDetailOutput struct {
+	Body DeliveryDetail
+}
+
+type retryDeliveryInput struct {
+	DeliveryPath
+}
+
+type deliveryOutput struct {
+	Body Delivery
+}
+
+type replayInput struct {
+	SubscriptionPath
+	Body ReplayRequest
+}
+
+type replayResultOutput struct {
+	Body ReplayResult
+}
+
+func (h *WebhookRoutes) listEventTypes(_ context.Context, _ *listEventTypesInput) (*eventTypesOutput, error) {
+	return &eventTypesOutput{Body: toEventTypeList(h.useCases.ListEventTypes.Execute())}, nil
+}
+
+func (h *WebhookRoutes) createSubscription(ctx context.Context, in *createSubscriptionInput) (*createdSubscriptionOutput, error) {
+	filters, err := domain.ParseFilters(in.Body.EventTypes)
+	if err != nil {
+		return nil, err
 	}
-	var problems httpkit.FieldErrors
-	if body.Url == nil && body.EventTypes == nil && body.Description == nil && body.Status == nil {
-		problems.Add("", "send at least one of url, event_types, description and status")
+	out, err := h.useCases.CreateSubscription.Execute(ctx, command.CreateSubscriptionInput{URL: in.Body.URL, EventTypes: filters, Description: in.Body.Description})
+	if err != nil {
+		return nil, err
 	}
-	if body.Url != nil {
-		problems.CheckLength("url", *body.Url, 1, maxURLLength)
+	return &createdSubscriptionOutput{
+		CacheControl: noStore,
+		Body:         SubscriptionWithSecret{Subscription: toSubscription(out.Subscription), Secret: out.Secret.Format()},
+	}, nil
+}
+
+func (h *WebhookRoutes) listSubscriptions(ctx context.Context, in *listSubscriptionsInput) (*subscriptionListOutput, error) {
+	req, err := in.parsePage(nil)
+	if err != nil {
+		return nil, err
 	}
-	if body.Description != nil {
-		problems.CheckLength("description", *body.Description, 0, domain.MaxDescriptionLength)
+	found, err := h.useCases.ListSubscriptions.Execute(ctx, req)
+	if err != nil {
+		return nil, err
 	}
-	if body.Status != nil {
-		problems.CheckOneOf("status", string(*body.Status), allowedSubscriptionStatuses...)
+	return &subscriptionListOutput{Body: toSubscriptionList(found)}, nil
+}
+
+func (h *WebhookRoutes) getSubscription(ctx context.Context, in *getSubscriptionInput) (*subscriptionOutput, error) {
+	id, err := parseID(in.SubscriptionID)
+	if err != nil {
+		return nil, err
 	}
-	if err := problems.ToError(); err != nil {
-		return domain.SubscriptionChange{}, err
+	sub, err := h.useCases.GetSubscription.Execute(ctx, id)
+	if err != nil {
+		return nil, err
 	}
-	change := domain.SubscriptionChange{URL: body.Url, Description: body.Description}
+	return &subscriptionOutput{Body: toSubscription(sub)}, nil
+}
+
+func (h *WebhookRoutes) updateSubscription(ctx context.Context, in *updateSubscriptionInput) (*subscriptionOutput, error) {
+	id, err := parseID(in.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	change, err := buildSubscriptionChange(in.Body)
+	if err != nil {
+		return nil, err
+	}
+	sub, err := h.useCases.UpdateSubscription.Execute(ctx, command.UpdateSubscriptionInput{SubscriptionID: id, Change: change})
+	if err != nil {
+		return nil, err
+	}
+	return &subscriptionOutput{Body: toSubscription(sub)}, nil
+}
+
+func buildSubscriptionChange(body UpdateSubscriptionRequest) (domain.SubscriptionChange, error) {
+	if body.URL == nil && body.EventTypes == nil && body.Description == nil && body.Status == nil {
+		return domain.SubscriptionChange{}, newInvalidField("body", "send at least one of url, event_types, description and status")
+	}
+	change := domain.SubscriptionChange{URL: body.URL, Description: body.Description}
 	if body.Status != nil {
 		status := domain.SubscriptionStatus(*body.Status)
 		change.Status = &status
 	}
 	if body.EventTypes != nil {
-		filters, err := domain.ParseFilters(*body.EventTypes)
+		filters, err := domain.ParseFilters(body.EventTypes)
 		if err != nil {
 			return domain.SubscriptionChange{}, err
 		}
@@ -133,142 +196,116 @@ func readSubscriptionChange(w http.ResponseWriter, r *http.Request) (domain.Subs
 	return change, nil
 }
 
-func (h *WebhookRoutes) deleteSubscription(w http.ResponseWriter, r *http.Request) error {
-	id, err := httpkit.ReadPathID(r, "subscription_id")
+func (h *WebhookRoutes) deleteSubscription(ctx context.Context, in *deleteSubscriptionInput) (*struct{}, error) {
+	id, err := parseID(in.SubscriptionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := h.useCases.DeleteSubscription.Execute(r.Context(), id); err != nil {
-		return err
+	if err := h.useCases.DeleteSubscription.Execute(ctx, id); err != nil {
+		return nil, err
 	}
-	w.WriteHeader(http.StatusNoContent)
-	return nil
+	return nil, nil
 }
 
-func (h *WebhookRoutes) rotateSecret(w http.ResponseWriter, r *http.Request) error {
-	id, err := httpkit.ReadPathID(r, "subscription_id")
+func (h *WebhookRoutes) rotateSecret(ctx context.Context, in *rotateSecretInput) (*secretRotationOutput, error) {
+	id, err := parseID(in.SubscriptionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	overlap, err := readOverlap(w, r)
+	overlap := domain.DefaultSecretOverlap
+	if in.Body != nil && in.Body.OverlapSeconds != nil {
+		overlap = time.Duration(*in.Body.OverlapSeconds) * time.Second
+	}
+	out, err := h.useCases.RotateSecret.Execute(ctx, command.RotateSecretInput{SubscriptionID: id, Overlap: overlap})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	out, err := h.useCases.RotateSecret.Execute(r.Context(), command.RotateSecretInput{SubscriptionID: id, Overlap: overlap})
-	if err != nil {
-		return err
-	}
-	w.Header().Set(cacheControl, noStore)
-	return h.respond(r.Context(), w, http.StatusOK, contract.ToSecretRotation(out.Secret, out.PreviousSecretExpiresAt))
+	return &secretRotationOutput{
+		CacheControl: noStore,
+		Body:         SecretRotation{Secret: out.Secret.Format(), PreviousSecretExpiresAt: toOptionalTimestamp(out.PreviousSecretExpiresAt)},
+	}, nil
 }
 
-func readOverlap(w http.ResponseWriter, r *http.Request) (time.Duration, error) {
-	if r.ContentLength == 0 {
-		return domain.DefaultSecretOverlap, nil
-	}
-	var body webhooksrest.RotateSecretRequest
-	if err := httpkit.DecodeBody(w, r, &body); err != nil {
-		return 0, err
-	}
-	if body.OverlapSeconds == nil {
-		return domain.DefaultSecretOverlap, nil
-	}
-	overlap := time.Duration(*body.OverlapSeconds) * time.Second
-	if overlap < 0 || overlap > domain.MaxSecretOverlap {
-		var problems httpkit.FieldErrors
-		problems.Add("overlap_seconds", "must be between 0 and 604800")
-		return 0, problems.ToError()
-	}
-	return overlap, nil
-}
-
-func (h *WebhookRoutes) listDeliveries(w http.ResponseWriter, r *http.Request) error {
-	id, err := httpkit.ReadPathID(r, "subscription_id")
+func (h *WebhookRoutes) listDeliveries(ctx context.Context, in *listDeliveriesInput) (*deliveryListOutput, error) {
+	id, err := parseID(in.SubscriptionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	values := r.URL.Query()
-	if err = httpkit.CheckQueryValues(values); err != nil {
-		return err
-	}
-	status := values.Get(statusQueryParam)
-	if status != "" {
-		var problems httpkit.FieldErrors
-		problems.CheckOneOf(statusQueryParam, status, allowedDeliveryStatuses...)
-		if err = problems.ToError(); err != nil {
-			return err
-		}
-	}
-	req, err := page.ParseQuery(values, page.Filters{statusQueryParam: status})
+	req, err := in.parsePage(page.Filters{statusQueryParam: in.Status})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	found, err := h.useCases.ListDeliveries.Execute(r.Context(), query.ListDeliveriesInput{
-		Filter: domain.DeliveryFilter{SubscriptionID: id, Status: domain.DeliveryStatus(status)},
+	found, err := h.useCases.ListDeliveries.Execute(ctx, query.ListDeliveriesInput{
+		Filter: domain.DeliveryFilter{SubscriptionID: id, Status: domain.DeliveryStatus(in.Status)},
 		Page:   req,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return h.respond(r.Context(), w, http.StatusOK, contract.ToDeliveryList(found))
+	return &deliveryListOutput{Body: toDeliveryList(found)}, nil
 }
 
-func (h *WebhookRoutes) getDelivery(w http.ResponseWriter, r *http.Request) error {
-	subscriptionID, err := httpkit.ReadPathID(r, "subscription_id")
+func (h *WebhookRoutes) getDelivery(ctx context.Context, in *getDeliveryInput) (*deliveryDetailOutput, error) {
+	subscriptionID, deliveryID, err := in.parseIDs()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	deliveryID, err := httpkit.ReadPathID(r, "delivery_id")
+	found, err := h.useCases.GetDelivery.Execute(ctx, subscriptionID, deliveryID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	found, err := h.useCases.GetDelivery.Execute(r.Context(), subscriptionID, deliveryID)
-	if err != nil {
-		return err
-	}
-	return h.respond(r.Context(), w, http.StatusOK, contract.ToDeliveryDetail(found.Delivery, found.Attempts))
+	return &deliveryDetailOutput{Body: toDeliveryDetail(found.Delivery, found.Attempts)}, nil
 }
 
-func (h *WebhookRoutes) retryDelivery(w http.ResponseWriter, r *http.Request) error {
-	subscriptionID, err := httpkit.ReadPathID(r, "subscription_id")
+func (h *WebhookRoutes) retryDelivery(ctx context.Context, in *retryDeliveryInput) (*deliveryOutput, error) {
+	subscriptionID, deliveryID, err := in.parseIDs()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	deliveryID, err := httpkit.ReadPathID(r, "delivery_id")
+	delivery, err := h.useCases.RetryDelivery.Execute(ctx, command.RetryDeliveryInput{SubscriptionID: subscriptionID, DeliveryID: deliveryID})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	delivery, err := h.useCases.RetryDelivery.Execute(r.Context(), command.RetryDeliveryInput{SubscriptionID: subscriptionID, DeliveryID: deliveryID})
-	if err != nil {
-		return err
-	}
-	return h.respond(r.Context(), w, http.StatusAccepted, contract.ToDelivery(delivery))
+	return &deliveryOutput{Body: toDelivery(delivery)}, nil
 }
 
-func (h *WebhookRoutes) replayDeadDeliveries(w http.ResponseWriter, r *http.Request) error {
-	id, err := httpkit.ReadPathID(r, "subscription_id")
+func (h *WebhookRoutes) replayDeadDeliveries(ctx context.Context, in *replayInput) (*replayResultOutput, error) {
+	id, err := parseID(in.SubscriptionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var body webhooksrest.ReplayRequest
-	if err = httpkit.DecodeBody(w, r, &body, "since", "until"); err != nil {
-		return err
+	if !in.Body.Since.Before(in.Body.Until) {
+		return nil, newInvalidField("body.until", "must be after since")
 	}
-	if !body.Since.Before(body.Until) {
-		var problems httpkit.FieldErrors
-		problems.Add("until", "must be after since")
-		return problems.ToError()
-	}
-	replayed, err := h.useCases.ReplayDeadDeliveries.Execute(r.Context(), command.ReplayDeadDeliveriesInput{SubscriptionID: id, Since: body.Since, Until: body.Until})
+	replayed, err := h.useCases.ReplayDeadDeliveries.Execute(ctx, command.ReplayDeadDeliveriesInput{SubscriptionID: id, Since: in.Body.Since, Until: in.Body.Until})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return h.respond(r.Context(), w, http.StatusAccepted, contract.ToReplayResult(replayed))
+	return &replayResultOutput{Body: ReplayResult{Replayed: toInt32(replayed)}}, nil
 }
 
-func readOptional(value *string) string {
-	if value == nil {
-		return ""
+func (q PageQuery) parsePage(filters page.Filters) (page.Request, error) {
+	return page.ParseRequest(strconv.Itoa(int(q.Limit)), q.Cursor, filters)
+}
+
+func (p DeliveryPath) parseIDs() (ids.UUID, ids.UUID, error) {
+	subscriptionID, err := parseID(p.SubscriptionID)
+	if err != nil {
+		return ids.Nil, ids.Nil, err
 	}
-	return *value
+	deliveryID, err := parseID(p.DeliveryID)
+	return subscriptionID, deliveryID, err
+}
+
+func parseID(raw string) (ids.UUID, error) {
+	id, err := ids.Parse(raw)
+	if err != nil {
+		return ids.Nil, errs.Wrap(errs.ValidationFailed, err, "the path has an invalid id")
+	}
+	return id, nil
+}
+
+func newInvalidField(field, message string) error {
+	return errs.New(errs.ValidationFailed, "the request has invalid fields").
+		WithFields(errs.FieldError{Field: field, Code: errs.InvalidField.Code, Message: message})
 }

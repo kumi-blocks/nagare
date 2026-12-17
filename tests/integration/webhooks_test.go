@@ -12,8 +12,8 @@ import (
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 	"github.com/twmb/franz-go/pkg/kgo"
 
-	webhooksrest "github.com/kumi-blocks/nagare/api/gen/go/webhooks/v1/rest"
 	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/webhooks/httpapi"
 )
 
 func TestEveryEventArrivesOnceThroughAnOutage(t *testing.T) {
@@ -40,7 +40,7 @@ func TestEveryEventArrivesOnceThroughAnOutage(t *testing.T) {
 	before := ep.countRequests()
 	waitFor(t, "failed attempts while the endpoint drops connections", 20*time.Second, func() bool { return ep.countRequests() >= before+5 })
 	var failures int
-	queryAdmin(t, &failures, "SELECT consecutive_failures FROM tenant_a_nagare.subscriptions WHERE id = $1", sub.Subscription.Id.String())
+	queryAdmin(t, &failures, "SELECT consecutive_failures FROM tenant_a_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
 	if failures < circuitThreshold {
 		t.Fatalf("consecutive failures = %d, want the circuit open (>= %d)", failures, circuitThreshold)
 	}
@@ -61,21 +61,21 @@ func TestEveryEventArrivesOnceThroughAnOutage(t *testing.T) {
 	if peak := ep.maxSeen.Load(); peak > maxInFlight {
 		t.Errorf("endpoint saw %d calls at once, want at most %d", peak, maxInFlight)
 	}
-	queryAdmin(t, &failures, "SELECT consecutive_failures FROM tenant_a_nagare.subscriptions WHERE id = $1", sub.Subscription.Id.String())
+	queryAdmin(t, &failures, "SELECT consecutive_failures FROM tenant_a_nagare.subscriptions WHERE id = $1", sub.Subscription.ID)
 	if failures != 0 {
 		t.Errorf("consecutive failures = %d after a success, want 0", failures)
 	}
 
-	delivered := n.listDeliveries(tenant, sub.Subscription.Id, "delivered")
+	delivered := n.listDeliveries(tenant, sub.Subscription.ID, "delivered")
 	if len(delivered) != len(events) {
 		t.Fatalf("delivered deliveries = %d, want %d", len(delivered), len(events))
 	}
-	var detail webhooksrest.DeliveryDetail
-	n.callJSON(tenant, http.MethodGet, "/nagare/v1/subscriptions/"+sub.Subscription.Id.String()+"/deliveries/"+delivered[0].Id.String(), nil, http.StatusOK, &detail)
+	var detail httpapi.DeliveryDetail
+	n.callJSON(tenant, http.MethodGet, "/nagare/v1/subscriptions/"+sub.Subscription.ID+"/deliveries/"+delivered[0].ID, nil, http.StatusOK, &detail)
 	checkAttemptHistory(t, detail)
 }
 
-func checkAttemptHistory(t *testing.T, detail webhooksrest.DeliveryDetail) {
+func checkAttemptHistory(t *testing.T, detail httpapi.DeliveryDetail) {
 	t.Helper()
 	if len(detail.Attempts) < 2 || int(detail.Delivery.Attempts) != len(detail.Attempts) {
 		t.Fatalf("attempts = %d recorded %d, want the failures and the success", detail.Delivery.Attempts, len(detail.Attempts))
@@ -134,25 +134,25 @@ func TestDeadDeliveriesComeBackWithRetryAndReplay(t *testing.T) {
 		}
 		return true
 	})
-	execAdmin(t, "UPDATE tenant_b_nagare.deliveries SET expires_at = now() WHERE subscription_id = $1", sub.Subscription.Id.String())
-	waitFor(t, "every delivery dead", 20*time.Second, func() bool { return len(n.listDeliveries(tenant, sub.Subscription.Id, "dead")) == len(events) })
-	if pending := n.listDeliveries(tenant, sub.Subscription.Id, "pending"); len(pending) != 0 {
+	execAdmin(t, "UPDATE tenant_b_nagare.deliveries SET expires_at = now() WHERE subscription_id = $1", sub.Subscription.ID)
+	waitFor(t, "every delivery dead", 20*time.Second, func() bool { return len(n.listDeliveries(tenant, sub.Subscription.ID, "dead")) == len(events) })
+	if pending := n.listDeliveries(tenant, sub.Subscription.ID, "pending"); len(pending) != 0 {
 		t.Fatalf("pending deliveries = %d, want 0", len(pending))
 	}
 	ep.setMode(modeUp)
 
-	dead := n.listDeliveries(tenant, sub.Subscription.Id, "dead")
+	dead := n.listDeliveries(tenant, sub.Subscription.ID, "dead")
 	first := dead[0]
-	retryPath := "/nagare/v1/subscriptions/" + sub.Subscription.Id.String() + "/deliveries/" + first.Id.String() + "/retry"
+	retryPath := "/nagare/v1/subscriptions/" + sub.Subscription.ID + "/deliveries/" + first.ID + "/retry"
 	n.callJSON(tenant, http.MethodPost, retryPath, nil, http.StatusAccepted, nil)
-	waitFor(t, "the retried delivery", 20*time.Second, func() bool { return ep.countAccepted(first.EventId.String()) == 1 })
+	waitFor(t, "the retried delivery", 20*time.Second, func() bool { return ep.countAccepted(first.EventID) == 1 })
 	again := n.call(tenant, http.MethodPost, retryPath, nil)
 	if again.status != http.StatusConflict || !strings.Contains(string(again.body), "NAGARE-0004") {
 		t.Errorf("retry of a delivered delivery: %d %s, want 409 NAGARE-0004", again.status, again.body)
 	}
 
-	var replay webhooksrest.ReplayResult
-	n.callJSON(tenant, http.MethodPost, "/nagare/v1/subscriptions/"+sub.Subscription.Id.String()+"/replays",
+	var replay httpapi.ReplayResult
+	n.callJSON(tenant, http.MethodPost, "/nagare/v1/subscriptions/"+sub.Subscription.ID+"/replays",
 		map[string]any{"since": time.Now().Add(-time.Hour), "until": time.Now().Add(time.Minute)}, http.StatusAccepted, &replay)
 	if replay.Replayed != 2 {
 		t.Fatalf("replayed = %d, want the 2 dead deliveries left", replay.Replayed)
@@ -160,8 +160,8 @@ func TestDeadDeliveriesComeBackWithRetryAndReplay(t *testing.T) {
 	waitForAccepted(t, ep, events, 20*time.Second)
 	time.Sleep(500 * time.Millisecond)
 	checkAcceptedOnce(t, ep, events)
-	var detail webhooksrest.DeliveryDetail
-	n.callJSON(tenant, http.MethodGet, "/nagare/v1/subscriptions/"+sub.Subscription.Id.String()+"/deliveries/"+first.Id.String(), nil, http.StatusOK, &detail)
+	var detail httpapi.DeliveryDetail
+	n.callJSON(tenant, http.MethodGet, "/nagare/v1/subscriptions/"+sub.Subscription.ID+"/deliveries/"+first.ID, nil, http.StatusOK, &detail)
 	if detail.Delivery.Status != "delivered" || len(detail.Attempts) < 2 || detail.Attempts[len(detail.Attempts)-1].Number != int32(len(detail.Attempts)) {
 		t.Errorf("retried delivery = %+v with %d attempts", detail.Delivery, len(detail.Attempts))
 	}
@@ -189,7 +189,7 @@ func TestAWorkerKilledMidSendResendsWithTheSameWebhookID(t *testing.T) {
 	if got := ep.countRequestsFor(event.id.String()); got != 2 {
 		t.Errorf("requests with webhook-id %s = %d, want 2", event.id, got)
 	}
-	delivered := n.listDeliveries(tenant, sub.Subscription.Id, "delivered")
+	delivered := n.listDeliveries(tenant, sub.Subscription.ID, "delivered")
 	if len(delivered) != 1 || delivered[0].Attempts != 1 {
 		t.Fatalf("deliveries = %+v, want one delivered with only the finished attempt", delivered)
 	}
@@ -202,7 +202,7 @@ func TestSecretsAreEncryptedPerTenantAndRotate(t *testing.T) {
 	sub := n.subscribe(tenant, ep, "kura.transaction.*")
 
 	var ciphertext string
-	queryAdmin(t, &ciphertext, "SELECT ciphertext FROM tenant_d_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.Id.String())
+	queryAdmin(t, &ciphertext, "SELECT ciphertext FROM tenant_d_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.ID)
 	if !strings.HasPrefix(ciphertext, "kk1.vault.") || strings.Contains(ciphertext, strings.TrimPrefix(sub.Secret, "whsec_")) {
 		t.Fatalf("stored secret %q is not a transit ciphertext", ciphertext)
 	}
@@ -214,8 +214,8 @@ func TestSecretsAreEncryptedPerTenantAndRotate(t *testing.T) {
 		t.Fatal("another tenant decrypted the secret")
 	}
 
-	var rotation webhooksrest.SecretRotation
-	n.callJSON(tenant, http.MethodPost, "/nagare/v1/subscriptions/"+sub.Subscription.Id.String()+"/secret/rotate", map[string]any{"overlap_seconds": 3600}, http.StatusOK, &rotation)
+	var rotation httpapi.SecretRotation
+	n.callJSON(tenant, http.MethodPost, "/nagare/v1/subscriptions/"+sub.Subscription.ID+"/secret/rotate", map[string]any{"overlap_seconds": 3600}, http.StatusOK, &rotation)
 	next, err := domain.ParseSecret(rotation.Secret)
 	if err != nil {
 		t.Fatal(err)

@@ -33,13 +33,13 @@ func TestARewrapMovesLegacyVaultSecretsToTheKeyPortAndDeliveriesStillSign(t *tes
 	if !strings.HasPrefix(old, "vault:v") {
 		t.Fatalf("legacy ciphertext %q has no vault prefix", old)
 	}
-	execAdmin(t, "UPDATE tenant_f_nagare.subscription_secrets SET ciphertext = $1 WHERE subscription_id = $2", old, sub.Subscription.Id.String())
+	execAdmin(t, "UPDATE tenant_f_nagare.subscription_secrets SET ciphertext = $1 WHERE subscription_id = $2", old, sub.Subscription.ID)
 
 	n.cfg.RewrapInterval = 100 * time.Millisecond
 	stop := n.runLoop(tenant, bootstrap.NewRewrapLoop(n.db, n.cipher, n.cfg, slog.New(slog.DiscardHandler)))
 	var ciphertext string
 	waitFor(t, "the rewrapped secret", 20*time.Second, func() bool {
-		queryAdmin(t, &ciphertext, "SELECT ciphertext FROM tenant_f_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.Id.String())
+		queryAdmin(t, &ciphertext, "SELECT ciphertext FROM tenant_f_nagare.subscription_secrets WHERE subscription_id = $1", sub.Subscription.ID)
 		return strings.HasPrefix(ciphertext, "kk1.vault.")
 	})
 	stop()

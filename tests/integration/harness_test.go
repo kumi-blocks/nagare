@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,19 +28,22 @@ import (
 	"github.com/kumi-blocks/libs/kumi-events/go/cloudevent"
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys"
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys/vaulttransit"
+	"github.com/kumi-blocks/libs/kumi-license/go/license"
+	"github.com/kumi-blocks/libs/kumi-license/go/license/licensetest"
+	"github.com/kumi-blocks/libs/kumi-openapi/go/apierr"
 	"github.com/kumi-blocks/libs/kumi-store/go/outbox"
 	"github.com/kumi-blocks/libs/kumi-store/go/postgres"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/authtest"
 	"github.com/twmb/franz-go/pkg/kgo"
 
-	webhooksrest "github.com/kumi-blocks/nagare/api/gen/go/webhooks/v1/rest"
 	"github.com/kumi-blocks/nagare/internal/platform/bootstrap"
 	"github.com/kumi-blocks/nagare/internal/platform/httpkit"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/egress"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/keyport"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/vault"
 	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
+	"github.com/kumi-blocks/nagare/internal/webhooks/httpapi"
 )
 
 const (
@@ -54,11 +58,50 @@ const (
 var allScopes = []string{"nagare:subscriptions:read", "nagare:subscriptions:write", "nagare:deliveries:read", "nagare:deliveries:write"}
 
 type nagare struct {
-	t      *testing.T
-	cfg    bootstrap.Config
-	db     *postgres.DB
-	cipher domain.SecretCipher
-	router http.Handler
+	t        *testing.T
+	cfg      bootstrap.Config
+	db       *postgres.DB
+	cipher   domain.SecretCipher
+	router   http.Handler
+	license  *licenseFile
+	recorder *apierr.Recorder
+}
+
+// licenseFile is the license the API reads, issued by a test key: a test expires it and the checker reads it again,
+// as the hourly check does.
+type licenseFile struct {
+	t       *testing.T
+	issuer  *licensetest.Issuer
+	cfg     license.Config
+	checker *license.Checker
+}
+
+func newLicenseFile(t *testing.T) *licenseFile {
+	t.Helper()
+	f := &licenseFile{t: t, issuer: licensetest.NewIssuer(t), cfg: license.Config{File: t.TempDir() + "/license.jwt", CheckEvery: time.Hour}}
+	f.write(time.Now().Add(365 * 24 * time.Hour))
+	checker, err := bootstrap.NewLicenseChecker(f.cfg, f.issuer.BuildVerifier(t), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.checker = checker
+	return f
+}
+
+func (f *licenseFile) write(expiresAt time.Time) {
+	f.t.Helper()
+	raw := f.issuer.Issue(f.t, licensetest.BuildLicense([]string{"nagare"}, time.Now().Add(-48*time.Hour), expiresAt))
+	if err := os.WriteFile(f.cfg.File, raw, 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *licenseFile) expire() {
+	f.t.Helper()
+	f.write(time.Now().Add(-time.Minute))
+	if err := f.checker.Check(context.Background()); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func startNagare(t *testing.T) *nagare {
@@ -116,16 +159,12 @@ func startNagareWith(t *testing.T, resolver tenancy.Resolver, cipher domain.Secr
 		Retention:        30 * 24 * time.Hour,
 		CleanupInterval:  200 * time.Millisecond,
 	}
-	n := &nagare{t: t, cfg: cfg, db: postgres.NewDB(pool, postgres.WithSchemaSuffixes("nagare")), cipher: cipher}
-	routes, err := bootstrap.NewWebhookRoutes(n.db, n.cipher, newPolicy(t), cfg, logger)
-	if err != nil {
-		t.Fatal(err)
+	n := &nagare{
+		t: t, cfg: cfg, db: postgres.NewDB(pool, postgres.WithSchemaSuffixes("nagare")), cipher: cipher,
+		license: newLicenseFile(t), recorder: apierr.NewRecorder(),
 	}
-	authenticate, err := httpkit.NewAuthentication(authtest.NewVerifier(), resolver, logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n.router = httpkit.NewRouter(logger, authenticate, routes)
+	n.router = n.recorder.Wrap(n.newRouter(resolver, nil))
+	t.Cleanup(n.checkAnsweredCodes)
 	ingest, err := bootstrap.NewIngestConsumer(n.db, cfg, resolver, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +176,36 @@ func startNagareWith(t *testing.T, resolver tenancy.Resolver, cipher domain.Secr
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 	return n
+}
+
+// newRouter is the API as bootstrap builds it, with the test license and, when given, a rate limit.
+func (n *nagare) newRouter(resolver tenancy.Resolver, rateLimit func(http.Handler) http.Handler) http.Handler {
+	n.t.Helper()
+	logger := slog.New(slog.DiscardHandler)
+	routes, err := bootstrap.NewWebhookRoutes(n.db, n.cipher, newPolicy(n.t), n.license.checker, n.cfg, logger)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	router, err := bootstrap.NewAPIRouter(bootstrap.APIRouterConfig{
+		Routes: routes, Verifier: authtest.NewVerifier(), Resolver: resolver, RateLimit: rateLimit, DocsMode: httpkit.DocsProtected, Logger: logger,
+	})
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return router
+}
+
+// checkAnsweredCodes is the contract test of every integration test: a route that answered a code its operation
+// does not declare fails the test that made it answer.
+func (n *nagare) checkAnsweredCodes() {
+	spec, err := httpapi.ExportSpec()
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	undeclared, err := n.recorder.FindUndeclared(spec)
+	if err != nil || len(undeclared) > 0 {
+		n.t.Errorf("codes answered but not declared: %v %v", undeclared, err)
+	}
 }
 
 func newPolicy(t *testing.T) *egress.Policy {
@@ -198,6 +267,12 @@ type apiResponse struct {
 
 func (n *nagare) call(tenant tenancy.Tenant, method, path string, body any) apiResponse {
 	n.t.Helper()
+	return n.callWith(n.router, tenant, method, path, body, allScopes...)
+}
+
+// callWith sends to router; no scopes means no token.
+func (n *nagare) callWith(router http.Handler, tenant tenancy.Tenant, method, path string, body any, scopes ...string) apiResponse {
+	n.t.Helper()
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -210,9 +285,11 @@ func (n *nagare) call(tenant tenancy.Tenant, method, path string, body any) apiR
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	authtest.SetToken(req, tenant.ID, allScopes...)
+	if len(scopes) > 0 {
+		authtest.SetToken(req, tenant.ID, scopes...)
+	}
 	rec := httptest.NewRecorder()
-	n.router.ServeHTTP(rec, req)
+	router.ServeHTTP(rec, req)
 	return apiResponse{status: rec.Code, body: rec.Body.Bytes()}
 }
 
@@ -229,9 +306,9 @@ func (n *nagare) callJSON(tenant tenancy.Tenant, method, path string, body any, 
 	}
 }
 
-func (n *nagare) subscribe(tenant tenancy.Tenant, ep *endpoint, eventTypes ...string) webhooksrest.SubscriptionWithSecret {
+func (n *nagare) subscribe(tenant tenancy.Tenant, ep *endpoint, eventTypes ...string) httpapi.SubscriptionWithSecret {
 	n.t.Helper()
-	var created webhooksrest.SubscriptionWithSecret
+	var created httpapi.SubscriptionWithSecret
 	n.callJSON(tenant, http.MethodPost, "/nagare/v1/subscriptions", map[string]any{"url": ep.server.URL + "/hooks", "event_types": eventTypes}, http.StatusCreated, &created)
 	secret, err := domain.ParseSecret(created.Secret)
 	if err != nil {
@@ -241,13 +318,13 @@ func (n *nagare) subscribe(tenant tenancy.Tenant, ep *endpoint, eventTypes ...st
 	return created
 }
 
-func (n *nagare) listDeliveries(tenant tenancy.Tenant, subscriptionID webhooksrest.Id, status string) []webhooksrest.Delivery {
+func (n *nagare) listDeliveries(tenant tenancy.Tenant, subscriptionID string, status string) []httpapi.Delivery {
 	n.t.Helper()
-	path := "/nagare/v1/subscriptions/" + subscriptionID.String() + "/deliveries?limit=100"
+	path := "/nagare/v1/subscriptions/" + subscriptionID + "/deliveries?limit=100"
 	if status != "" {
 		path += "&status=" + status
 	}
-	var list webhooksrest.DeliveryList
+	var list httpapi.DeliveryList
 	n.callJSON(tenant, http.MethodGet, path, nil, http.StatusOK, &list)
 	return list.Data
 }

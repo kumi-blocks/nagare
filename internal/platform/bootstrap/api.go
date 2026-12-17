@@ -1,0 +1,64 @@
+package bootstrap
+
+import (
+	"fmt"
+	"log/slog"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
+	"github.com/kumi-blocks/libs/kumi-ratelimit/go/ratelimit"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
+
+	"github.com/kumi-blocks/nagare/internal/platform/httpkit"
+	"github.com/kumi-blocks/nagare/internal/webhooks/httpapi"
+)
+
+const (
+	productName = "nagare"
+	apiTitle    = "Kumi Webhooks API"
+)
+
+type APIRouterConfig struct {
+	Routes    *httpapi.WebhookRoutes
+	Verifier  *auth.Verifier
+	Resolver  tenancy.Resolver
+	RateLimit func(http.Handler) http.Handler
+	DocsMode  httpkit.DocsMode
+	Logger    *slog.Logger
+}
+
+// NewAPIRouter serves the operations of the generated spec: the route policy, the docs page and the routes all come
+// from httpapi.ExportSpec, so none of them can disagree with the published contract.
+func NewAPIRouter(cfg APIRouterConfig) (*http.ServeMux, error) {
+	spec, err := httpapi.ExportSpec()
+	if err != nil {
+		return nil, fmt.Errorf("export the OpenAPI document: %w", err)
+	}
+	return httpkit.NewRouter(httpkit.RouterConfig{
+		Spec:      spec,
+		Register:  func(mux humago.Mux) { httpapi.NewAPI(mux, cfg.Routes) },
+		Prefix:    httpapi.RoutePrefix,
+		Scheme:    httpapi.SecurityScheme,
+		Title:     apiTitle,
+		Verifier:  cfg.Verifier,
+		Resolver:  cfg.Resolver,
+		RateLimit: cfg.RateLimit,
+		DocsMode:  cfg.DocsMode,
+		Logger:    cfg.Logger,
+	})
+}
+
+// NewRateLimit is step 4 of the request chain (ADR 02): one bucket per tid:nagare. The tenant record has no rate
+// yet, so every tenant gets RATELIMIT_DEFAULT_*; without a default rate nothing is limited (ADR 12).
+func NewRateLimit(cfg ratelimit.Config, logger *slog.Logger) (func(http.Handler) http.Handler, func(), error) {
+	if cfg.Product == "" {
+		cfg.Product = productName
+	}
+	limiter, closeLimiter, err := ratelimit.NewLimiterFromConfig(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	logger.Info("rate limiting requests", "backend", string(cfg.Backend), "default_rps", cfg.DefaultRPS, "default_burst", cfg.DefaultBurst)
+	return ratelimit.NewMiddleware(limiter, cfg.Product, ratelimit.NewStaticPolicy(cfg.DefaultPolicy()), logger), closeLimiter, nil
+}

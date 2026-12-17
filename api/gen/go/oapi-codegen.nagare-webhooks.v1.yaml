@@ -1,6 +1,0 @@
-package: webhooksrest
-output: webhooks/v1/rest/client.gen.go
-generate:
-  client: true
-  models: true
-  embedded-spec: true
