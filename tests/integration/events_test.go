@@ -61,7 +61,7 @@ func waitForStream(t *testing.T, n *nagare, tenant tenancy.Tenant, want int) []h
 }
 
 func TestTheStreamIsReadByCursorInArrivalOrder(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_g")
+	tenant := newTenant()
 	n := startNagare(t)
 	events := []kuraEvent{newTransactionEvent(), newHoldEvent("kura.hold.created.v1", ""), newTransactionEvent(),
 		newHoldEvent("kura.hold.expired.v1", "expired"), newTransactionEvent()}
@@ -134,7 +134,7 @@ func checkLongPoll(t *testing.T, n *nagare, tenant tenancy.Tenant, end string, w
 }
 
 func TestTheRetentionExpiresOldCursorsAndHidesOldEvents(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_k")
+	tenant := newTenant()
 	n := startNagare(t)
 	events := []kuraEvent{newTransactionEvent(), newTransactionEvent(), newTransactionEvent()}
 	for i, e := range events {
@@ -147,7 +147,7 @@ func TestTheRetentionExpiresOldCursorsAndHidesOldEvents(t *testing.T) {
 		t.Fatalf("first page = %+v", first)
 	}
 
-	execAdmin(t, "UPDATE tenant_k_nagare.events SET received_at = now() - interval '31 days' WHERE seq <= 2")
+	execAdmin(t, "UPDATE nagare_nagare.events SET received_at = now() - interval '31 days' WHERE tenant_id = $1 AND seq <= 2", tenant.ID)
 	expired := n.call(tenant, http.MethodGet, streamPath+"?cursor="+url.QueryEscape(first.NextCursor), nil)
 	if expired.status != http.StatusGone || !strings.Contains(string(expired.body), "NAGARE-0005") {
 		t.Fatalf("cursor behind the retention: %d %s, want 410 NAGARE-0005", expired.status, expired.body)
@@ -163,7 +163,7 @@ func TestTheRetentionExpiresOldCursorsAndHidesOldEvents(t *testing.T) {
 	n.startCleanup(tenant)
 	waitFor(t, "the purge of the old events", 20*time.Second, func() bool {
 		var left int
-		queryAdmin(t, &left, "SELECT count(*) FROM tenant_k_nagare.events")
+		queryAdmin(t, &left, "SELECT count(*) FROM nagare_nagare.events WHERE tenant_id = $1", tenant.ID)
 		return left == 1
 	})
 	if page := n.readEvents(tenant, url.Values{"cursor": {end}}); len(page.Data) != 0 {
@@ -180,7 +180,7 @@ func TestTheRetentionExpiresOldCursorsAndHidesOldEvents(t *testing.T) {
 }
 
 func TestRecoverAndRedeliverSendAgainWithTheSameWebhookID(t *testing.T) {
-	tenant := tenants.FindTenant(t, "tenant_j")
+	tenant := newTenant()
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	sub := n.subscribe(tenant, ep, "kura.hold.*")
@@ -253,7 +253,7 @@ func checkAcceptedTimes(t *testing.T, ep *endpoint, events []kuraEvent, times in
 }
 
 func TestAnotherTenantCannotReadRecoverOrRedeliver(t *testing.T) {
-	owner, intruder := tenants.FindTenant(t, "tenant_j"), tenants.FindTenant(t, "tenant_g")
+	owner, intruder := newTenant(), newTenant()
 	n := startNagare(t)
 	ep := newEndpoint(t)
 	ownerSub := n.subscribe(owner, ep, "kura.transaction.*")
@@ -297,8 +297,8 @@ func TestAnotherTenantCannotReadRecoverOrRedeliver(t *testing.T) {
 		}
 	}
 	var deliveries int
-	queryAdmin(t, &deliveries, "SELECT count(*) FROM tenant_g_nagare.deliveries WHERE event_id = $1", event.id)
+	queryAdmin(t, &deliveries, "SELECT count(*) FROM nagare_nagare.deliveries WHERE event_id = $1 AND tenant_id = $2", event.id, intruder.ID)
 	if deliveries != 0 {
-		t.Errorf("the intruder's schema has %d deliveries of the owner's event", deliveries)
+		t.Errorf("the intruder has %d deliveries of the owner's event", deliveries)
 	}
 }

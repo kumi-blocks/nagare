@@ -9,9 +9,7 @@ import (
 	"github.com/kumi-blocks/libs/kumi-license/go/license"
 	"github.com/kumi-blocks/libs/kumi-ratelimit/go/ratelimit"
 	"github.com/kumi-blocks/libs/kumi-store/go/postgres"
-	"github.com/kumi-blocks/libs/kumi-tenancy/go/hashira"
 	tenantregistry "github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
-	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/localkey"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/vault"
@@ -23,12 +21,12 @@ type Config struct {
 	KafkaGroupSuffix string   `env:"KAFKA_GROUP_SUFFIX"`
 	Workers          []string `env:"NAGARE_WORKERS" envDefault:"ingest,dispatch,cleanup"`
 	Database         postgres.Config
-	Tenancy          tenancy.Config
-	Hashira          hashira.Config
-	Registry         tenantregistry.Config
-	Auth             auth.Config
-	RateLimit        ratelimit.Config
-	License          license.Config
+	// Schema is the base of the product's schema, <base>_nagare; every tenant shares it under row level security (ADR 21).
+	Schema    string `env:"DATABASE_SCHEMA" envDefault:"nagare"`
+	Registry  tenantregistry.Config
+	Auth      auth.Config
+	RateLimit ratelimit.Config
+	License   license.Config
 	// APIDocsMode is protected (token required, the SaaS default), public or off.
 	APIDocsMode         string   `env:"API_DOCS_MODE" envDefault:"protected"`
 	AuthRotationBrokers []string `env:"AUTH_ROTATION_BROKERS"`
@@ -55,11 +53,21 @@ type Config struct {
 	Retention        time.Duration `env:"NAGARE_RETENTION" envDefault:"720h"`
 	CleanupInterval  time.Duration `env:"NAGARE_CLEANUP_INTERVAL" envDefault:"10m"`
 	MaxSubscriptions int           `env:"NAGARE_MAX_SUBSCRIPTIONS" envDefault:"20"`
-	// TenantScanInterval is how often the dispatch looks for tenants provisioned since it started.
+	// TenantScanInterval is how often the dispatch and cleanup read the tenant registry for tenants that came or left.
 	TenantScanInterval time.Duration `env:"NAGARE_TENANT_SCAN_INTERVAL" envDefault:"5s"`
-	// ProvisionerDatabaseURL is an admin role that creates tenant schemas, used only by the provisioner worker.
-	ProvisionerDatabaseURL string `env:"NAGARE_PROVISIONER_DATABASE_URL"`
-	AppRole                string `env:"DATABASE_APP_ROLE" envDefault:"nagare_app"`
+	// JobsDatabaseURL is the role of the workers that go through every tenant (dispatch, cleanup). It is required for
+	// them and is never the API's role: RLS holds it to one tenant per transaction like the API (ADR 07).
+	JobsDatabaseURL string `env:"NAGARE_JOBS_DATABASE_URL"`
+}
+
+// checkSchemaConfig refuses a DATABASE_SCHEMA that would not give a usable <base>_nagare.
+func checkSchemaConfig(cfg Config) error {
+	for _, name := range []string{cfg.Schema, cfg.Schema + "_" + schemaSuffix} {
+		if err := postgres.ValidateSchema(name); err != nil {
+			return fmt.Errorf("DATABASE_SCHEMA: %w", err)
+		}
+	}
+	return nil
 }
 
 func checkDeliveryConfig(cfg Config) error {

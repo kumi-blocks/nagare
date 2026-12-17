@@ -105,7 +105,9 @@ func NewWebhookRoutes(db *pgstore.DB, cipher domain.SecretCipher, guard domain.U
 	}, license, logger), nil
 }
 
-func NewIngestConsumer(db *pgstore.DB, cfg Config, resolver tenancy.Resolver, logger *slog.Logger) (*consumer.Consumer, error) {
+// NewIngestConsumer takes the tenant of each event from its envelope, without the registry: an event written before a
+// suspension is still ingested (ADR 21 section 3).
+func NewIngestConsumer(db *pgstore.DB, cfg Config, logger *slog.Logger) (*consumer.Consumer, error) {
 	catalog, err := domain.LoadCatalog()
 	if err != nil {
 		return nil, err
@@ -115,7 +117,7 @@ func NewIngestConsumer(db *pgstore.DB, cfg Config, resolver tenancy.Resolver, lo
 		Name:    eventsapi.ConsumerName + cfg.KafkaGroupSuffix,
 		Brokers: cfg.KafkaBrokers,
 		Topics:  catalog.ListTopics(),
-		Tenants: eventResolver{Resolver: resolver},
+		Tenants: tenancy.IDResolver{},
 		Logger:  logger,
 	}
 	return consumer.New(consumerCfg, passThroughDeduper{}, ingester.HandleEvent)

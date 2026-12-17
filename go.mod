@@ -10,7 +10,6 @@ require (
 	github.com/kumi-blocks/libs/kumi-auth/go v0.1.0
 	github.com/kumi-blocks/libs/kumi-core/go v0.1.0
 	github.com/kumi-blocks/libs/kumi-events/go v0.1.0
-	github.com/kumi-blocks/libs/kumi-hashira-client/go v0.1.0
 	github.com/kumi-blocks/libs/kumi-keys/go v0.1.0
 	github.com/kumi-blocks/libs/kumi-license/go v0.1.0
 	github.com/kumi-blocks/libs/kumi-openapi/go v0.1.0
@@ -33,7 +32,6 @@ require (
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20261006220739-8c912ac31dd4 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
-	github.com/apapsch/go-jsonmerge/v2 v2.0.0 // indirect
 	github.com/caarlos0/env/v11 v11.4.2 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
@@ -71,7 +69,6 @@ require (
 	github.com/moby/sys/user v0.4.1 // indirect
 	github.com/moby/sys/userns v0.1.0 // indirect
 	github.com/moby/term v0.5.2 // indirect
-	github.com/oapi-codegen/runtime v1.10.0 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
 	github.com/pierrec/lz4/v4 v4.1.34 // indirect
@@ -119,8 +116,6 @@ replace github.com/kumi-blocks/libs/kumi-auth/go => ./../libs/kumi-auth/go
 replace github.com/kumi-blocks/libs/kumi-core/go => ./../libs/kumi-core/go
 
 replace github.com/kumi-blocks/libs/kumi-events/go => ./../libs/kumi-events/go
-
-replace github.com/kumi-blocks/libs/kumi-hashira-client/go => ./../libs/kumi-hashira-client/go
 
 replace github.com/kumi-blocks/libs/kumi-runtime/go => ./../libs/kumi-runtime/go
 

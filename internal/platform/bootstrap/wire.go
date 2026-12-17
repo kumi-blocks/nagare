@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
 	"github.com/kumi-blocks/libs/kumi-auth/go/rotation"
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys"
@@ -16,7 +17,7 @@ import (
 	"github.com/kumi-blocks/libs/kumi-runtime/go/app"
 	"github.com/kumi-blocks/libs/kumi-runtime/go/config"
 	"github.com/kumi-blocks/libs/kumi-store/go/postgres"
-	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
+	tenantregistry "github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
 
 	"github.com/kumi-blocks/nagare/internal/platform/httpkit"
 	"github.com/kumi-blocks/nagare/internal/webhooks/adapters/egress"
@@ -26,10 +27,7 @@ import (
 	"github.com/kumi-blocks/nagare/internal/webhooks/domain"
 )
 
-const (
-	serviceName = "platform-nagare"
-	eventSource = "/nagare"
-)
+const serviceName = "platform-nagare"
 
 func Run(ctx context.Context, version string) error {
 	a, err := app.New(ctx, app.Options{ServiceName: serviceName, Version: version})
@@ -40,7 +38,7 @@ func Run(ctx context.Context, version string) error {
 	if err != nil {
 		return err
 	}
-	if err = checkDeliveryConfig(cfg); err != nil {
+	if err = errors.Join(checkSchemaConfig(cfg), checkDeliveryConfig(cfg)); err != nil {
 		return err
 	}
 	workers, err := parseWorkerSelection(cfg, a.RunMode().RunsWorker())
@@ -54,19 +52,16 @@ func Run(ctx context.Context, version string) error {
 	if err = addLicenseCheck(a, cfg.License, checker); err != nil {
 		return err
 	}
-	resolver, err := buildResolver(cfg, a.Logger())
+	tenants, err := addTenantRegistry(a, cfg)
 	if err != nil {
 		return err
 	}
-	if err = addTenantWatcher(a, cfg, resolver); err != nil {
-		return err
-	}
-	db, closeDB, err := openDatabase(ctx, a, cfg, a.RunMode().RunsAPI() || workers.needsDatabase())
+	dbs, err := openDatabases(ctx, a, cfg, a.RunMode().RunsAPI() || workers.Ingest, workers.goesThroughTenants())
 	if err != nil {
 		return err
 	}
-	defer closeDB()
-	closeAPI, err := addComponents(a, cfg, resolver, db, checker, workers, version)
+	defer dbs.close()
+	closeAPI, err := addComponents(a, cfg, tenants, dbs, checker, workers, version)
 	if err != nil {
 		return err
 	}
@@ -74,19 +69,65 @@ func Run(ctx context.Context, version string) error {
 	return a.Run(ctx)
 }
 
-func openDatabase(ctx context.Context, a *app.App, cfg Config, needed bool) (*postgres.DB, func(), error) {
-	if !needed {
-		return nil, func() {}, nil
-	}
-	pool, err := postgres.NewPool(ctx, cfg.Database)
-	if err != nil {
-		return nil, nil, err
-	}
-	a.AddReadinessCheck("postgres", postgres.NewReadinessCheck(pool))
-	return postgres.NewDB(pool, postgres.WithSchemaSuffixes(schemaSuffix)), pool.Close, nil
+type databases struct {
+	api   *postgres.DB
+	jobs  *postgres.DB
+	pools []*pgxpool.Pool
 }
 
-func addComponents(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, checker *license.Checker, workers Workers, version string) (func(), error) {
+// openDatabases opens the API's pool when the process serves the API or ingests, and the jobs pool when it runs the
+// workers that go through every tenant, on a role of its own (ADR 07).
+func openDatabases(ctx context.Context, a *app.App, cfg Config, needsAPI, needsJobs bool) (databases, error) {
+	var dbs databases
+	if needsAPI {
+		pool, err := postgres.NewPool(ctx, cfg.Database)
+		if err != nil {
+			return dbs, err
+		}
+		dbs.pools = append(dbs.pools, pool)
+		a.AddReadinessCheck("postgres", postgres.NewReadinessCheck(pool))
+		dbs.api = newDB(pool, cfg)
+	}
+	if !needsJobs {
+		return dbs, nil
+	}
+	if err := dbs.openJobs(ctx, a, cfg); err != nil {
+		dbs.close()
+		return databases{}, err
+	}
+	return dbs, nil
+}
+
+func (d *databases) openJobs(ctx context.Context, a *app.App, cfg Config) error {
+	if cfg.JobsDatabaseURL == "" {
+		return errors.New("NAGARE_JOBS_DATABASE_URL is required to run the dispatch and cleanup workers")
+	}
+	if cfg.JobsDatabaseURL == cfg.Database.URL {
+		return errors.New("NAGARE_JOBS_DATABASE_URL must use a role of its own, not the one of DATABASE_URL")
+	}
+	jobsCfg := cfg.Database
+	jobsCfg.URL = cfg.JobsDatabaseURL
+	pool, err := postgres.NewPool(ctx, jobsCfg)
+	if err != nil {
+		return err
+	}
+	d.pools = append(d.pools, pool)
+	a.AddReadinessCheck("postgres-jobs", postgres.NewReadinessCheck(pool))
+	d.jobs = newDB(pool, cfg)
+	return nil
+}
+
+func (d databases) close() {
+	for _, pool := range d.pools {
+		pool.Close()
+	}
+}
+
+func newDB(pool *pgxpool.Pool, cfg Config) *postgres.DB {
+	return postgres.NewDB(pool, postgres.WithSchema(cfg.Schema, schemaSuffix))
+}
+
+func addComponents(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs databases, checker *license.Checker, workers Workers, version string) (func(), error) {
 	closeAPI := func() {}
 	policy, err := egress.NewPolicy(cfg.EgressDenyCIDRs, cfg.EgressAllowCIDRs)
 	if err != nil {
@@ -99,14 +140,14 @@ func addComponents(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgr
 		}
 	}
 	if a.RunMode().RunsAPI() {
-		if closeAPI, err = addAPI(a, cfg, resolver, db, cipher, policy, checker); err != nil {
+		if closeAPI, err = addAPI(a, cfg, tenants, dbs.api, cipher, policy, checker); err != nil {
 			return func() {}, err
 		}
 	}
 	if !a.RunMode().RunsWorker() {
 		return closeAPI, nil
 	}
-	return closeAPI, addWorkers(a, cfg, resolver, db, cipher, policy, workers, version)
+	return closeAPI, addWorkers(a, cfg, tenants, dbs, cipher, policy, workers, version)
 }
 
 func parseWorkerSelection(cfg Config, runsWorker bool) (Workers, error) {
@@ -154,12 +195,12 @@ func buildLegacyReaders(cfg Config) (map[string]keyport.LegacyReader, error) {
 	return legacy, nil
 }
 
-func addAPI(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, cipher domain.SecretCipher, guard domain.URLGuard, checker *license.Checker) (func(), error) {
+func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgres.DB, cipher domain.SecretCipher, guard domain.URLGuard, checker *license.Checker) (func(), error) {
 	docsMode, err := httpkit.ParseDocsMode(cfg.APIDocsMode)
 	if err != nil {
 		return func() {}, err
 	}
-	admitted, err := addTenantAdmission(a, cfg, resolver)
+	gate, err := NewTenantGate(tenants)
 	if err != nil {
 		return func() {}, err
 	}
@@ -179,7 +220,7 @@ func addAPI(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, 
 		return func() {}, err
 	}
 	router, err := NewAPIRouter(APIRouterConfig{
-		Routes: routes, Verifier: verifier, Resolver: admitted, RateLimit: rateLimit, DocsMode: docsMode, Logger: a.Logger(),
+		Routes: routes, Verifier: verifier, Resolver: gate, RateLimit: rateLimit, DocsMode: docsMode, Logger: a.Logger(),
 	})
 	if err != nil {
 		closeLimiter()
@@ -189,17 +230,12 @@ func addAPI(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, 
 	return closeLimiter, nil
 }
 
-func addWorkers(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.DB, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) error {
-	if (workers.Ingest || workers.Provisioner) && len(cfg.KafkaBrokers) == 0 {
-		return errors.New("KAFKA_BROKERS is required to run the ingest and provisioner workers")
-	}
-	if workers.Provisioner {
-		if err := addProvisioner(a, cfg); err != nil {
-			return err
-		}
+func addWorkers(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) error {
+	if workers.Ingest && len(cfg.KafkaBrokers) == 0 {
+		return errors.New("KAFKA_BROKERS is required to run the ingest worker")
 	}
 	if workers.Ingest {
-		ingest, err := NewIngestConsumer(db, cfg, resolver, a.Logger())
+		ingest, err := NewIngestConsumer(dbs.api, cfg, a.Logger())
 		if err != nil {
 			return err
 		}
@@ -211,25 +247,21 @@ func addWorkers(a *app.App, cfg Config, resolver tenancy.Resolver, db *postgres.
 			return errors.New("NAGARE_DISPATCH_CONCURRENCY must be positive")
 		}
 		slots := make(chan struct{}, cfg.DispatchConcurrency)
-		loop, err := NewDispatchLoop(db, cipher, NewSender(policy, cfg), slots, cfg, "kumi-nagare/"+version, a.Logger())
+		loop, err := NewDispatchLoop(dbs.jobs, cipher, NewSender(policy, cfg), slots, cfg, "kumi-nagare/"+version, a.Logger())
 		if err != nil {
 			return err
 		}
 		loops = append(loops, loop)
 	}
 	if workers.Cleanup {
-		loop, err := NewCleanupLoop(db, cfg, a.Logger())
+		loop, err := NewCleanupLoop(dbs.jobs, cfg, a.Logger())
 		if err != nil {
 			return err
 		}
-		loops = append(loops, loop, NewRewrapLoop(db, cipher, cfg, a.Logger()))
+		loops = append(loops, loop, NewRewrapLoop(dbs.jobs, cipher, cfg, a.Logger()))
 	}
 	if len(loops) == 0 {
 		return nil
-	}
-	tenants, err := buildRegistry(cfg, cfg.Database.URL)
-	if err != nil {
-		return err
 	}
 	a.AddWorker(newTenantSupervisor(tenants, loops, cfg.TenantScanInterval, a.Logger()))
 	return nil

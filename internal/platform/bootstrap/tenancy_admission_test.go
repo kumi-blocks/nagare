@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
@@ -45,17 +47,14 @@ func writeTenantsFile(t *testing.T) string {
 
 func TestTenantRegistryAdmitsOnlyActiveTenantsWithNagare(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
-	cfg := Config{
-		Tenancy:  tenancy.Config{Mode: tenancy.ModeShared, Tenants: activeTenant + "=tenant_acme," + suspendedTenant + "=tenant_globex," + noProducts + "=tenant_initech," + closedTenant + "=tenant_hooli"},
-		Registry: tenantregistry.Config{Feed: tenantregistry.FeedFile, File: writeTenantsFile(t)},
+	cfg := Config{Registry: tenantregistry.Config{Feed: tenantregistry.FeedFile, File: writeTenantsFile(t)}}
+	reg, feed, err := BuildTenantRegistry(cfg, logger)
+	if err != nil || feed == nil {
+		t.Fatalf("registry: %v %v", feed, err)
 	}
-	resolver, err := buildResolver(cfg, logger)
+	admitted, err := NewTenantGate(reg)
 	if err != nil {
 		t.Fatal(err)
-	}
-	admitted, feed, err := buildTenantAdmission(cfg, resolver, logger)
-	if err != nil || feed == nil {
-		t.Fatalf("admission: %v %v", feed, err)
 	}
 	policy, err := auth.NewRoutePolicy(map[string]auth.Permission{"GET /nagare/v1/subscriptions": "nagare:subscriptions:read"})
 	if err != nil {
@@ -94,14 +93,40 @@ func TestTenantRegistryAdmitsOnlyActiveTenantsWithNagare(t *testing.T) {
 	}
 }
 
-func TestTenantRegistryIsOffWithoutTenancyFeed(t *testing.T) {
-	logger := slog.New(slog.DiscardHandler)
-	resolver, err := buildResolver(Config{Tenancy: tenancy.Config{Mode: tenancy.ModeShared, Tenants: activeTenant + "=tenant_acme"}}, logger)
+func TestTenantRegistryListsEveryTenantForTheWorkers(t *testing.T) {
+	reg, _, err := BuildTenantRegistry(Config{Registry: tenantregistry.Config{Feed: tenantregistry.FeedFile, File: writeTenantsFile(t)}}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	admitted, feed, err := buildTenantAdmission(Config{}, resolver, logger)
-	if err != nil || feed != nil || admitted != resolver {
-		t.Fatalf("admission = %v %v %v, want the plain resolver", admitted, feed, err)
+	tenants := reg.ListTenants()
+	listed := make([]string, 0, len(tenants))
+	for _, tenant := range tenants {
+		listed = append(listed, tenant.ID.String())
+	}
+	if want := []string{activeTenant, suspendedTenant, noProducts, closedTenant}; !slices.Equal(listed, want) {
+		t.Errorf("tenants = %v, want %v", listed, want)
+	}
+}
+
+func TestProcessDoesNotStartWithoutTenancyFeed(t *testing.T) {
+	if _, _, err := BuildTenantRegistry(Config{}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "TENANCY_FEED") {
+		t.Fatalf("err = %v, want TENANCY_FEED required", err)
+	}
+}
+
+func TestTheCommittedDevTenantsAreActiveWithNagare(t *testing.T) {
+	records, err := tenantregistry.ReadFile(filepath.Join("..", "..", "..", "config", "tenants.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := make([]string, 0, len(records))
+	for _, rec := range records {
+		if _, ok := rec.Products[productName]; !ok || rec.Status != tenancy.StatusActive {
+			t.Errorf("tenant %s is %s with %v", rec.TenantID, rec.Status, rec.Products)
+		}
+		listed = append(listed, rec.TenantID.String())
+	}
+	if want := []string{"01990000-0000-7000-8000-00000000000a", "01990000-0000-7000-8000-00000000000b"}; !slices.Equal(listed, want) {
+		t.Errorf("tenants = %v, want the two dev tenants %v", listed, want)
 	}
 }

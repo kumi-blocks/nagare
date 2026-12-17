@@ -6,22 +6,21 @@ import (
 )
 
 const (
-	workerIngest      = "ingest"
-	workerDispatch    = "dispatch"
-	workerCleanup     = "cleanup"
-	workerProvisioner = "provisioner"
+	workerIngest   = "ingest"
+	workerDispatch = "dispatch"
+	workerCleanup  = "cleanup"
 )
 
 // Workers says which loops the worker runs (NAGARE_WORKERS, ADR-0020).
 type Workers struct {
-	Ingest      bool
-	Dispatch    bool
-	Cleanup     bool
-	Provisioner bool
+	Ingest   bool
+	Dispatch bool
+	Cleanup  bool
 }
 
-func (w Workers) needsDatabase() bool {
-	return w.Ingest || w.Dispatch || w.Cleanup
+// goesThroughTenants is true for the workers that run once per tenant on the jobs role (ADR 07, ADR 21).
+func (w Workers) goesThroughTenants() bool {
+	return w.Dispatch || w.Cleanup
 }
 
 func ParseWorkers(values []string) (Workers, error) {
@@ -34,13 +33,11 @@ func ParseWorkers(values []string) (Workers, error) {
 			w.Dispatch = true
 		case workerCleanup:
 			w.Cleanup = true
-		case workerProvisioner:
-			w.Provisioner = true
 		default:
-			return Workers{}, fmt.Errorf("invalid NAGARE_WORKERS value %q, expected a list of ingest, dispatch, cleanup and provisioner", value)
+			return Workers{}, fmt.Errorf("invalid NAGARE_WORKERS value %q, expected a list of ingest, dispatch and cleanup", value)
 		}
 	}
-	if !w.Ingest && !w.Dispatch && !w.Cleanup && !w.Provisioner {
+	if !w.Ingest && !w.Dispatch && !w.Cleanup {
 		return Workers{}, fmt.Errorf("NAGARE_WORKERS names no worker")
 	}
 	return w, nil

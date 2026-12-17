@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,31 @@ func TestCheckDeliveryConfigRefusesSettingsThatBreakTheRetries(t *testing.T) {
 		err := checkDeliveryConfig(cfg)
 		if err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: error = %v", name, err)
+		}
+	}
+}
+
+func TestCheckSchemaConfigRefusesASchemaThatIsNotAPlainIdentifier(t *testing.T) {
+	if err := checkSchemaConfig(Config{Schema: "nagare"}); err != nil {
+		t.Fatalf("nagare: %v", err)
+	}
+	for _, schema := range []string{"", "Nagare", "public", "pg_nagare", "nagare;drop", strings.Repeat("n", 60)} {
+		if err := checkSchemaConfig(Config{Schema: schema}); err == nil || !strings.Contains(err.Error(), "DATABASE_SCHEMA") {
+			t.Errorf("%q: error = %v", schema, err)
+		}
+	}
+}
+
+func TestJobsWorkersNeedARoleOfTheirOwn(t *testing.T) {
+	cases := map[string]Config{
+		"is required":        {},
+		"must use a role of": {JobsDatabaseURL: "postgres://nagare_app@db/nagare"},
+	}
+	for want, cfg := range cases {
+		cfg.Database.URL = "postgres://nagare_app@db/nagare"
+		var dbs databases
+		if err := dbs.openJobs(context.Background(), nil, cfg); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error = %v", want, err)
 		}
 	}
 }
