@@ -28,6 +28,8 @@ const auditType = "nagare.audit.recorded.v1"
 
 var auditTopic = auditfact.BuildTopic("nagare")
 
+const testActorName = "Ana Souza"
+
 type auditRow struct {
 	eventType string
 	topic     string
@@ -118,6 +120,9 @@ func checkUserAuditRow(t *testing.T, row auditRow, action, subscriptionID string
 	}
 	if row.headers[cloudevent.HeaderActorID] != "authtest-user" || row.headers[cloudevent.HeaderActorType] != cloudevent.ActorUser {
 		t.Errorf("%s actor headers = %v", action, row.headers)
+	}
+	if row.fact.ActorLabel != testActorName {
+		t.Errorf("%s actor label = %q, want %q", action, row.fact.ActorLabel, testActorName)
 	}
 	if strings.Contains(string(row.payload), "whsec_") || strings.Contains(string(row.payload), "/hooks") {
 		t.Errorf("%s payload leaks the secret or the endpoint path: %s", action, row.payload)

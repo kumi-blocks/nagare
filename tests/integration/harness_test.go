@@ -320,7 +320,7 @@ func (n *nagare) callWith(router http.Handler, tenant tenancy.Tenant, method, pa
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if len(scopes) > 0 {
-		authtest.SetToken(req, tenant.ID, scopes...)
+		req.Header.Set("Authorization", "Bearer "+authtest.Default().SignToken(authtest.Token{TenantID: tenant.ID, Scopes: scopes, Name: testActorName}))
 	}
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)

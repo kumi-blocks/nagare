@@ -38,7 +38,7 @@ func (s *Store) RecordAudit(ctx context.Context, record domain.AuditRecord) erro
 		if err != nil {
 			return err
 		}
-		message, err := auditfact.BuildMessage(AuditProduct, tenant.ID, buildFact(record), headers)
+		message, err := auditfact.BuildMessage(AuditProduct, tenant.ID, buildFact(record, auth.ReadActorLabel(ctx)), headers)
 		if err != nil {
 			return err
 		}
@@ -46,9 +46,10 @@ func (s *Store) RecordAudit(ctx context.Context, record domain.AuditRecord) erro
 	})
 }
 
-func buildFact(record domain.AuditRecord) auditfact.Fact {
+func buildFact(record domain.AuditRecord, actorLabel string) auditfact.Fact {
 	return auditfact.Fact{
 		ID:         ids.NewV7(),
+		ActorLabel: actorLabel,
 		Action:     record.Action,
 		TargetType: record.TargetType,
 		TargetID:   record.TargetID,
