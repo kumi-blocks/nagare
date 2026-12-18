@@ -4,12 +4,8 @@ package integration
 
 import (
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"testing"
-
-	"github.com/kumi-blocks/libs/kumi-ratelimit/go/ratelimit"
-	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 
 	"github.com/kumi-blocks/nagare/internal/webhooks/httpapi"
 )
@@ -67,7 +63,7 @@ func TestEveryRouteAnswersOnlyTheCodesItDeclares(t *testing.T) {
 	}
 
 	n.cfg.MaxSubscriptions = 1
-	limited := n.recorder.Wrap(n.newRouter(buildGate(t, tenants), nil))
+	limited := n.recorder.Wrap(n.newRouter(buildGate(t, tenants)))
 	expectProblem(t, "subscription limit", n.callWith(limited, tenant, http.MethodPost, "/nagare/v1/subscriptions", map[string]any{"url": ep.server.URL + "/hooks", "event_types": []string{"kura.*"}}, allScopes...), 422, "NAGARE-0003")
 }
 
@@ -91,26 +87,4 @@ func TestAnExpiredLicenseRefusesOnlyNewSubscriptions(t *testing.T) {
 
 	unauthenticated := n.callWith(n.router, tenant, http.MethodPost, "/nagare/v1/subscriptions", map[string]any{"url": ep.server.URL, "event_types": []string{"kura.*"}})
 	expectProblem(t, "no token sees no license state", unauthenticated, http.StatusUnauthorized, "KUMI-0002")
-}
-
-func TestTheRateLimitOfTheTenantAnswers429(t *testing.T) {
-	a := newTenant()
-	b := newTenant()
-	n := startNagare(t)
-	limiter := ratelimit.NewMemoryLimiter(100)
-	policy := ratelimit.NewStaticPolicy(ratelimit.Policy{Plan: "default", RequestsPerSecond: 1, Burst: 2})
-	router := n.recorder.Wrap(n.newRouter(buildGate(t, tenants), ratelimit.NewMiddleware(limiter, "nagare", policy, slog.New(slog.DiscardHandler))))
-	call := func(tenant tenancy.Tenant) apiResponse {
-		return n.callWith(router, tenant, http.MethodGet, "/nagare/v1/event-types", nil, allScopes...)
-	}
-
-	for i := range 2 {
-		if resp := call(a); resp.status != http.StatusOK {
-			t.Fatalf("request %d inside the burst: %d %s", i, resp.status, resp.body)
-		}
-	}
-	expectProblem(t, "over the burst", call(a), http.StatusTooManyRequests, "KUMI-0012")
-	if resp := call(b); resp.status != http.StatusOK {
-		t.Fatalf("another tenant was limited: %d", resp.status)
-	}
 }

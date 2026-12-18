@@ -187,7 +187,7 @@ func startNagareWith(t *testing.T, base string, resolver tenancy.Resolver, contr
 		t: t, cfg: cfg, db: openDB(t, appURL, base), jobs: openDB(t, jobsURL, base), cipher: cipher, contracts: contracts,
 		license: newLicenseFile(t), recorder: apierr.NewRecorder(),
 	}
-	n.router = n.recorder.Wrap(n.newRouter(resolver, nil))
+	n.router = n.recorder.Wrap(n.newRouter(resolver))
 	t.Cleanup(n.checkAnsweredCodes)
 	ingest, err := bootstrap.NewIngestConsumer(n.db, contracts, cfg, logger)
 	if err != nil {
@@ -212,8 +212,8 @@ func createConsumerTopics(t *testing.T, group string) {
 	}
 }
 
-// newRouter is the API as bootstrap builds it, with the test license and, when given, a rate limit.
-func (n *nagare) newRouter(resolver tenancy.Resolver, rateLimit func(http.Handler) http.Handler) http.Handler {
+// newRouter is the API as bootstrap builds it, with the test license.
+func (n *nagare) newRouter(resolver tenancy.Resolver) http.Handler {
 	n.t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	routes, err := bootstrap.NewWebhookRoutes(n.db, n.cipher, newPolicy(n.t), n.license.checker, n.contracts, n.cfg, logger)
@@ -221,7 +221,7 @@ func (n *nagare) newRouter(resolver tenancy.Resolver, rateLimit func(http.Handle
 		n.t.Fatal(err)
 	}
 	router, err := bootstrap.NewAPIRouter(bootstrap.APIRouterConfig{
-		Routes: routes, Verifier: authtest.NewVerifier(), Resolver: resolver, RateLimit: rateLimit, DocsMode: httpkit.DocsProtected, Logger: logger,
+		Routes: routes, Verifier: authtest.NewVerifier(), Resolver: resolver, DocsMode: httpkit.DocsProtected, Logger: logger,
 	})
 	if err != nil {
 		n.t.Fatal(err)

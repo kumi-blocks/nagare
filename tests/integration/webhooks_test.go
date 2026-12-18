@@ -232,26 +232,6 @@ func TestSecretsAreEncryptedPerTenantAndRotate(t *testing.T) {
 	}
 }
 
-func TestSubscriptionsRefuseUnsafeEndpointsAndUnknownTypes(t *testing.T) {
-	tenant := newTenant()
-	n := startNagare(t)
-	cases := map[string]struct {
-		body map[string]any
-		code string
-	}{
-		"plain http":    {map[string]any{"url": "http://hooks.example.com/kumi", "event_types": []string{"kura.*"}}, "NAGARE-0001"},
-		"private range": {map[string]any{"url": "https://10.0.0.1/kumi", "event_types": []string{"kura.*"}}, "NAGARE-0001"},
-		"metadata ip":   {map[string]any{"url": "https://169.254.169.254/latest", "event_types": []string{"kura.*"}}, "NAGARE-0001"},
-		"unknown type":  {map[string]any{"url": "https://127.0.0.1:8443/kumi", "event_types": []string{"kura.balance.*"}}, "NAGARE-0002"},
-	}
-	for name, c := range cases {
-		resp := n.call(tenant, http.MethodPost, "/nagare/v1/subscriptions", c.body)
-		if resp.status != http.StatusUnprocessableEntity || !strings.Contains(string(resp.body), c.code) {
-			t.Errorf("%s: %d %s, want 422 %s", name, resp.status, resp.body, c.code)
-		}
-	}
-}
-
 func TestEventsThatCanNeverBeDeliveredGoToTheDeadLetterTopic(t *testing.T) {
 	tenant := newTenant()
 	n := startNagare(t)

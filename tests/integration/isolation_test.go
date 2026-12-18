@@ -56,18 +56,23 @@ func TestAnotherTenantSeesNoSubscriptionDeliveryOrEventThroughTheAPI(t *testing.
 	if events, _ := n.readAll(intruder, nil); len(events) != 0 {
 		t.Errorf("the intruder reads %+v on its stream", events)
 	}
+	intruderSub := n.subscribe(intruder, newEndpoint(t), "kura.transaction.*")
+	eventPath := streamPath + "/" + event.id.String()
 	checks := map[string]struct {
 		method, path string
 		body         any
 	}{
-		"get the subscription":    {http.MethodGet, subscriptionPath, nil},
-		"update the subscription": {http.MethodPatch, subscriptionPath, map[string]any{"description": "taken"}},
-		"rotate the secret":       {http.MethodPost, subscriptionPath + "/secret/rotate", map[string]any{"overlap_seconds": 0}},
-		"list the deliveries":     {http.MethodGet, subscriptionPath + "/deliveries", nil},
-		"get the delivery":        {http.MethodGet, deliveryPath, nil},
-		"retry the delivery":      {http.MethodPost, deliveryPath + "/retry", nil},
-		"get the event":           {http.MethodGet, streamPath + "/" + event.id.String(), nil},
-		"delete the subscription": {http.MethodDelete, subscriptionPath, nil},
+		"get the subscription":     {http.MethodGet, subscriptionPath, nil},
+		"update the subscription":  {http.MethodPatch, subscriptionPath, map[string]any{"description": "taken"}},
+		"rotate the secret":        {http.MethodPost, subscriptionPath + "/secret/rotate", map[string]any{"overlap_seconds": 0}},
+		"list the deliveries":      {http.MethodGet, subscriptionPath + "/deliveries", nil},
+		"get the delivery":         {http.MethodGet, deliveryPath, nil},
+		"retry the delivery":       {http.MethodPost, deliveryPath + "/retry", nil},
+		"recover the subscription": {http.MethodPost, subscriptionPath + "/recover", map[string]any{"since": time.Now().Add(-time.Hour)}},
+		"get the event":            {http.MethodGet, eventPath, nil},
+		"redeliver to its own":     {http.MethodPost, eventPath + "/redeliver", map[string]any{"subscription_id": intruderSub.Subscription.ID}},
+		"redeliver to the owner's": {http.MethodPost, eventPath + "/redeliver", map[string]any{"subscription_id": sub.Subscription.ID}},
+		"delete the subscription":  {http.MethodDelete, subscriptionPath, nil},
 	}
 	for name, c := range checks {
 		resp := n.call(intruder, c.method, c.path, c.body)
@@ -77,6 +82,11 @@ func TestAnotherTenantSeesNoSubscriptionDeliveryOrEventThroughTheAPI(t *testing.
 	}
 	if got := n.getSubscription(owner, sub.Subscription.ID); got.Description == "taken" || got.Status != "active" {
 		t.Errorf("the owner's subscription changed: %+v", got)
+	}
+	var stolen int
+	queryAdmin(t, &stolen, "SELECT count(*) FROM nagare_nagare.deliveries WHERE event_id = $1 AND tenant_id = $2", event.id, intruder.ID)
+	if stolen != 0 {
+		t.Errorf("the intruder has %d deliveries of the owner's event", stolen)
 	}
 }
 

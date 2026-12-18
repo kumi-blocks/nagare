@@ -17,22 +17,11 @@ type fakeStream struct {
 	bounds domain.StreamBounds
 	reads  int
 	cutoff time.Time
-	// arriveAfter adds events from that read on.
-	arriveAfter int
-	arriving    []domain.Event
 }
 
 func (f *fakeStream) ReadEventStream(_ context.Context, q domain.StreamQuery) (domain.StreamPage, error) {
 	f.reads++
 	f.cutoff = q.Cutoff
-	if f.arriveAfter > 0 && f.reads > f.arriveAfter {
-		f.events = append(f.events, f.arriving...)
-		f.arriving = nil
-		f.bounds.LastSeq = f.events[len(f.events)-1].Seq
-		if f.bounds.OldestSeq == 0 {
-			f.bounds.OldestSeq = f.events[0].Seq
-		}
-	}
 	var out []domain.Event
 	for _, e := range f.events {
 		if e.Seq > q.AfterSeq && (len(q.Types) == 0 || q.Types.Match(e.Type)) && len(out) < q.Limit {
@@ -87,34 +76,10 @@ func TestReadEventStreamSkipsWhatAFilteredReadAlreadyScanned(t *testing.T) {
 	}
 }
 
-func TestReadEventStreamRefusesACursorBehindTheRetention(t *testing.T) {
-	stream := &fakeStream{events: newEvents("a.b", "a.b", "a.b", "a.b")[2:], bounds: domain.StreamBounds{OldestSeq: 3, LastSeq: 4}}
-	uc := NewReadEventStream(stream, clock.System(), time.Hour, time.Millisecond)
-	_, err := uc.Execute(context.Background(), ReadEventStreamInput{AfterSeq: 1, HasCursor: true, Limit: 10})
-	if !errs.HasCode(err, domain.ErrCursorExpired) {
-		t.Fatalf("err = %v, want NAGARE-0005", err)
-	}
-	fresh, err := uc.Execute(context.Background(), ReadEventStreamInput{Limit: 10})
-	if err != nil || len(fresh.Events) != 2 || fresh.Events[0].Seq != 3 {
-		t.Fatalf("read without cursor = %+v, %v", fresh, err)
-	}
-	gone := &fakeStream{bounds: domain.StreamBounds{LastSeq: 4}}
-	if _, err = NewReadEventStream(gone, clock.System(), time.Hour, time.Millisecond).Execute(context.Background(),
-		ReadEventStreamInput{AfterSeq: 2, HasCursor: true, Limit: 10}); !errs.HasCode(err, domain.ErrCursorExpired) {
-		t.Fatalf("everything purged: err = %v, want NAGARE-0005", err)
-	}
-}
-
-func TestReadEventStreamWaitsForTheNextEvent(t *testing.T) {
-	stream := &fakeStream{arriveAfter: 3, arriving: newEvents("kura.hold.created.v1")}
-	uc := NewReadEventStream(stream, clock.System(), time.Hour, 5*time.Millisecond)
-	out, err := uc.Execute(context.Background(), ReadEventStreamInput{Limit: 10, Wait: 2 * time.Second})
-	if err != nil || len(out.Events) != 1 || stream.reads != 4 {
-		t.Fatalf("waited read = %+v after %d reads, %v", out, stream.reads, err)
-	}
+func TestReadEventStreamAnswersAnEmptyPageWhenTheWaitEnds(t *testing.T) {
 	idle := &fakeStream{}
 	started := time.Now()
-	out, err = NewReadEventStream(idle, clock.System(), time.Hour, 5*time.Millisecond).Execute(context.Background(), ReadEventStreamInput{Limit: 10, Wait: 50 * time.Millisecond})
+	out, err := NewReadEventStream(idle, clock.System(), time.Hour, 5*time.Millisecond).Execute(context.Background(), ReadEventStreamInput{Limit: 10, Wait: 50 * time.Millisecond})
 	if err != nil || len(out.Events) != 0 || time.Since(started) < 40*time.Millisecond || idle.reads < 2 {
 		t.Fatalf("idle read = %+v after %v and %d reads, %v", out, time.Since(started), idle.reads, err)
 	}

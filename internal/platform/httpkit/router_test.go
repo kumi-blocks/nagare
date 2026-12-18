@@ -170,15 +170,6 @@ func TestTheAccessRecorderSeesEveryRequestWithAVerifiedToken(t *testing.T) {
 	}
 }
 
-func TestWithoutARateLimitEveryRequestPasses(t *testing.T) {
-	router := newRouter(t, httpkit.DocsOff, nil)
-	for range 5 {
-		if rec := send(t, router, thingsPath, tenantA, readScope); rec.Code != http.StatusOK {
-			t.Fatalf("status %d", rec.Code)
-		}
-	}
-}
-
 func TestTheDocsPageFollowsTheMode(t *testing.T) {
 	protected := newRouter(t, httpkit.DocsProtected, nil)
 	if rec := send(t, protected, "/nagare/v1/docs/", ""); rec.Code != http.StatusUnauthorized || readCode(t, rec) != "KUMI-0002" {

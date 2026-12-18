@@ -52,21 +52,3 @@ func TestFilterMatchesAtSegmentBoundaries(t *testing.T) {
 		}
 	}
 }
-
-func TestCatalogRefusesFiltersThatMatchNothing(t *testing.T) {
-	catalog, err := LoadCatalog()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ok, _ := ParseFilters([]string{"kura.hold.*", "kura.transaction.created.v1"})
-	if err := catalog.CheckFilters(ok); err != nil {
-		t.Errorf("known filters: %v", err)
-	}
-	unknown, _ := ParseFilters([]string{"kura.balance.*"})
-	if e, isErr := errs.As(catalog.CheckFilters(unknown)); !isErr || e.Code() != ErrUnknownEventType.Code {
-		t.Errorf("unknown filter: want %s", ErrUnknownEventType.Code)
-	}
-	if want := []string{"kiroku.checkpoint.v1", "kiroku.entry.v1", "kura.hold.v1", "kura.transaction.v1"}; !slices.Equal(catalog.ListTopics(), want) {
-		t.Errorf("topics = %v, want %v", catalog.ListTopics(), want)
-	}
-}

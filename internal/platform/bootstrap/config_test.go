@@ -22,13 +22,10 @@ func newValidDeliveryConfig() Config {
 	}
 }
 
-func TestCheckDeliveryConfigAcceptsTheDefaults(t *testing.T) {
-	if err := checkDeliveryConfig(newValidDeliveryConfig()); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestCheckDeliveryConfigRefusesSettingsThatBreakTheRetries(t *testing.T) {
+	if err := checkDeliveryConfig(newValidDeliveryConfig()); err != nil {
+		t.Fatalf("defaults: %v", err)
+	}
 	cases := map[string]func(*Config){
 		"NAGARE_RETRY_JITTER":      func(c *Config) { c.RetryJitter = 1.5 },
 		"NAGARE_RETRY_SCHEDULE":    func(c *Config) { c.RetrySchedule = []time.Duration{time.Second, 0} },

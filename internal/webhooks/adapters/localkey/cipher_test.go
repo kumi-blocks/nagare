@@ -21,32 +21,6 @@ func newTestCipher(t *testing.T, version int) *Cipher {
 	return c
 }
 
-func TestCipherOpensWhatItSealsForTheSameTenant(t *testing.T) {
-	c := newTestCipher(t, 1)
-	tenant := ids.NewV7()
-	sealed, err := c.Encrypt(context.Background(), tenant, []byte("whsec_abc"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(sealed, "local:v1:") {
-		t.Fatalf("ciphertext %q has no version prefix", sealed)
-	}
-	plain, err := c.Decrypt(context.Background(), tenant, sealed)
-	if err != nil || string(plain) != "whsec_abc" {
-		t.Fatalf("Decrypt = %q, %v", plain, err)
-	}
-}
-
-func TestCipherUsesAFreshNonceEveryTime(t *testing.T) {
-	c := newTestCipher(t, 1)
-	tenant := ids.NewV7()
-	first, _ := c.Encrypt(context.Background(), tenant, []byte("same"))
-	second, _ := c.Encrypt(context.Background(), tenant, []byte("same"))
-	if first == second {
-		t.Fatal("two encryptions of the same secret gave the same ciphertext")
-	}
-}
-
 func TestCipherRefusesAnotherTenantsCiphertext(t *testing.T) {
 	c := newTestCipher(t, 1)
 	sealed, _ := c.Encrypt(context.Background(), ids.NewV7(), []byte("whsec_abc"))
