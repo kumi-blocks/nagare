@@ -35,7 +35,10 @@ O Swagger UI fica em `/nagare/v1/docs` (`API_DOCS_MODE`: `protected` exige token
 | `GET /nagare/v1/subscriptions` e `GET .../{subscription_id}` | `nagare:subscriptions:read` |
 | `POST .../{subscription_id}/secret/rotate` | `nagare:subscriptions:write` |
 | `GET .../{subscription_id}/deliveries` e `GET .../deliveries/{delivery_id}` | `nagare:deliveries:read` |
-| `POST .../deliveries/{delivery_id}/retry` e `POST .../{subscription_id}/replays` | `nagare:deliveries:write` |
+| `POST .../deliveries/{delivery_id}/retry`, `POST .../{subscription_id}/replays`, `POST .../{subscription_id}/recover` e `POST /nagare/v1/events/{event_id}/redeliver` | `nagare:deliveries:write` |
+| `GET /nagare/v1/events` e `GET .../events/{event_id}` | `nagare:events:read` |
+
+O bloco `x-kumi-scopes` na raiz do contrato (ADR 32) declara cada escopo com descrição e rótulo da página do console (`en` e `pt`); nenhum escopo do Nagare tem marca. Ele é a fonte do catálogo do Kagi e sai de `internal/webhooks/httpapi/scopes.go`; `TestScopeBlockDeclaresExactlyTheScopesTheRoutesRequire` reprova escopo usado sem declaração e escopo declarado sem rota.
 
 A ordem em cada rota é a do ADR 02: token, escopo (do spec), tenant e rate limit (`429 KUMI-0012`, chave `tid:nagare`).
 

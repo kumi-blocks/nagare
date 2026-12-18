@@ -3924,3 +3924,31 @@ x-kumi-errors:
     name: event_type_not_subscribed
     status: 422
     title: Event type not subscribed
+x-kumi-scopes:
+  module: nagare
+  scopes:
+    - name: nagare:subscriptions:read
+      description: Read subscriptions and the event types they can receive
+      label:
+        en: Subscriptions
+        pt: Assinaturas
+    - name: nagare:subscriptions:write
+      description: Create, change, pause and delete subscriptions and rotate their secrets
+      label:
+        en: Subscriptions
+        pt: Assinaturas
+    - name: nagare:deliveries:read
+      description: Read the deliveries of a subscription and their attempts
+      label:
+        en: Deliveries
+        pt: Entregas
+    - name: nagare:deliveries:write
+      description: Retry deliveries, replay the dead ones, recover a period and redeliver an event
+      label:
+        en: Deliveries
+        pt: Entregas
+    - name: nagare:events:read
+      description: Read the retained events of the tenant
+      label:
+        en: Stream
+        pt: Stream

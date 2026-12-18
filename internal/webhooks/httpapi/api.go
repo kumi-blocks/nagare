@@ -130,6 +130,7 @@ func NewConfig() huma.Config {
 		{Name: "deliveries", Description: "Each event sent to a subscription, its attempts, retry and replay."},
 		{Name: "events", Description: "The tenant's events of the last 30 days, read by cursor, recovered and redelivered."},
 	}
+	config.Extensions = map[string]any{scopesKey: declaredScopes}
 	config.DocsPath = ""
 	config.OpenAPIPath = ""
 	config.SchemasPath = ""
