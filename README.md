@@ -1,6 +1,6 @@
 # platform-nagare
 
-Binário do Nagare, o hub de streaming da plataforma. Nesta primeira versão ele só entrega webhooks: consome os eventos do Kura, cria uma entrega por assinatura do tenant e chama o endpoint do cliente com assinatura Standard Webhooks, novas tentativas, DLQ e reenvio manual. As decisões estão no [ADR-0020](../../docs/adr/0020-nagare-webhooks.md).
+Binário do Nagare, o hub de streaming da plataforma Kumi. Ele leva ao cliente os eventos dos produtos que o tenant contratou: consome os tópicos do Kura e do Kiroku, cria uma entrega por assinatura do tenant e chama o endpoint do cliente com assinatura Standard Webhooks, novas tentativas, DLQ e reenvio manual. O cliente também lê os eventos por cursor em `/nagare/v1/events`. Todo tenant com algum produto recebe o Nagare incluído.
 
 | Deployment | `RUN_MODE` | O que roda |
 |---|---|---|
@@ -9,7 +9,14 @@ Binário do Nagare, o hub de streaming da plataforma. Nesta primeira versão ele
 
 `RUN_MODE=all` roda API e workers no mesmo processo (dev e BYOC pequeno).
 
-`make build`, `make test`, `make test-integration`, `make lint`, `make migrate-lint`, `make run`.
+Comandos em [Rodar](#rodar) e [Testar](#testar).
+
+## Objetivo
+
+- Entregar cada evento do cliente pelo menos uma vez, assinado, com novas tentativas, circuito por assinatura e reentrega manual.
+- Deixar o cliente recuperar o que perdeu: leitura por cursor, `recover`, `replays` e `redeliver` (ADR 18).
+- Entregar só eventos dos produtos que o tenant contratou.
+- Não produz eventos de negócio nem guarda a trilha de auditoria: os eventos vêm dos produtos, e a trilha é do Kiroku.
 
 ## Contrato
 
@@ -48,8 +55,24 @@ O processo não sobe sem licença válida para o produto `nagare` (`kumi-license
 
 As chaves confiáveis vêm do binário. Enquanto a chave do Kanri não está no `trusted_keys.json` do `kumi-license`, só um binário compilado com `-tags kumi_dev` (`make build-dev`, `make run`) sobe, confiando também nas chaves de `LICENSE_DEV_TRUSTED_KEYS_FILE`. Para rodar local, gere um par de chaves seu, emita uma licença com `kumi-license issue` e aponte `KUMI_LICENSE_DIR` para a pasta com `license.jwt` e `trusted_keys.json`.
 
-- O segredo `whsec_...` só aparece na criação e na rotação. No banco ele fica cifrado pela porta `SecretCipher`, implementada sobre a porta de chaves do `kumi-keys` (ADR-0032): envelope `kk1.<provedor>.…` com uma DEK por segredo e o tenant no contexto. O provedor (`vault`, `local` ou `aws`) vem das variáveis `KEYS_*`.
+- O segredo `whsec_...` só aparece na criação e na rotação. No banco ele fica cifrado pela porta `SecretCipher`, implementada sobre a porta de chaves do `kumi-keys`: envelope `kk1.<provedor>.…` com uma DEK por segredo e o tenant no contexto. O provedor (`vault`, `local` ou `aws`) vem das variáveis `KEYS_*`.
 - A URL do cliente passa pela política de egress na criação, na edição e de novo no `Dialer` de cada envio (`internal/webhooks/adapters/egress`).
+
+## Rodar
+
+O perfil `local` (`config/local.env`) roda na sua máquina contra a infra do ambiente de dev, sem container local.
+
+```bash
+export KUMI_DEV_HOST=<host do ambiente de dev>
+export NAGARE_VAULT_TOKEN=<token do Vault de dev>
+export KUMI_LICENSE_DIR=<pasta com license.jwt e trusted_keys.json>
+```
+
+```bash
+make run
+```
+
+`make run` compila com `-tags kumi_dev`, cria (se faltar) e migra o banco `nagare_<usuário>` e sobe API e workers (`:8140`, admin em `:8141`). `KUMI_DEV_USER` (padrão: o usuário do sistema) isola o banco e os consumer groups. `make migrate` e `make migrate-status` usam o mesmo perfil.
 
 ## Configuração
 
@@ -104,7 +127,15 @@ Os tenants vêm só do registro do Kanri na `kumi-tenancy`: `TENANCY_FEED=kafka`
 
 Todos os tenants ficam nas mesmas tabelas de `<DATABASE_SCHEMA>_nagare`. Quem separa é o RLS: toda tabela com `tenant_id` tem `FORCE ROW LEVEL SECURITY` e a política `tenant_id = NULLIF(current_setting('kumi.tenant_id', true), '')::uuid`, então uma transação sem tenant não vê nem grava nada. Um tenant novo não exige nada no Nagare. Em `KUMI_ENV=local`, `make run` lê o `config/tenants.json` do repositório (`KUMI_CONFIG_DIR`); no ambiente de dev, o arquivo montado em `/etc/kumi/tenancy/tenants.json`.
 
-## Testes
+## Testar
+
+| Comando | O que roda |
+|---|---|
+| `make test` | testes de unidade com `-race` e cobertura, sem Docker |
+| `make test-integration` | `tests/integration` com Testcontainers. Precisa do Docker |
+| `make lint` | `gofmt`, `go vet`, `golangci-lint`, Squawk nas migrações (`migrate-lint`) e o lint do contrato (`api-lint`) |
+
+Os alvos com Docker leem `DOCKER_HOST` do contexto atual do `docker`. No GitHub, o `ci.yml` roda `make build lint test` em todo PR e merge na `develop`, e o `integration.yml` roda `make test-integration` só por `workflow_dispatch`.
 
 `make test-integration` sobe Postgres, Redpanda e Vault com testcontainers e um endpoint de cliente falso com TLS. Os testes conferem que cada evento chega uma vez durante e depois de uma queda do endpoint, que a assinatura verifica, que o circuito limita as tentativas, que retry e replay trazem de volta as entregas mortas e que um worker morto no meio do envio reenvia com o mesmo `webhook-id`. Também conferem que o rewrap move um segredo `vault:v1:` para o envelope `kk1.vault.` sem quebrar a assinatura das entregas.
 
@@ -112,4 +143,19 @@ Também conferem o contrato de erros de todas as rotas, a licença vencida (só 
 
 Os tenants dos testes são de um registro (`tenanttest.NewFixture`) e dividem um schema, como em produção. Os testes de isolamento conferem que outro tenant não vê assinatura, entrega nem evento pela API; que um `SELECT` sem `WHERE`, com o role da API e com o de jobs, só devolve o próprio tenant em toda tabela com `tenant_id`; que sem tenant (inclusive numa conexão que já teve um) nada aparece e o insert é recusado; que toda tabela força o RLS com a política de `NULLIF`; e que o `migrate` recusa um role de aplicação ou de jobs com `BYPASSRLS`, superuser ou herdeiro do dono. O BYOC roda com `TENANCY_FEED=file` e um tenant.
 
-O `go.mod` aponta as libs para `../libs` com `replace`, até elas serem publicadas com tag.
+O `go.mod` aponta as libs para `../libs` com `replace`. Clone o repositório `libs` ao lado do Nagare e rode com `GOWORK=off`, como o CI.
+
+## ADRs
+
+- [02: validação única, quem valida o quê no controle de acesso](https://github.com/kumi-blocks/architecture/blob/develop/adr/02-validacao-unica.md)
+- [07: isolamento dos dados por tenant](https://github.com/kumi-blocks/architecture/blob/develop/adr/07-dados-isolamento-por-tenant.md)
+- [08: eventos internos e streaming de eventos para o cliente](https://github.com/kumi-blocks/architecture/blob/develop/adr/08-eventos-e-streaming.md)
+- [10: documentação de API](https://github.com/kumi-blocks/architecture/blob/develop/adr/10-documentacao-de-api.md)
+- [12: Nagare, piloto da API gerada do código, com rate limit e licença](https://github.com/kumi-blocks/architecture/blob/develop/adr/12-nagare-piloto-api-gerada-rate-limit-licenca.md)
+- [13: Kanri e o registro de tenants nos produtos](https://github.com/kumi-blocks/architecture/blob/develop/adr/13-kanri-e-registro-de-tenants.md)
+- [15: como a `kumi-events` implementa o ADR 08](https://github.com/kumi-blocks/architecture/blob/develop/adr/15-kumi-events-implementacao-do-08.md)
+- [18: Nagare, leitura por cursor, recuperação, reentrega e desligamento automático](https://github.com/kumi-blocks/architecture/blob/develop/adr/18-nagare-leitura-por-cursor-recuperacao-e-reentrega.md)
+- [21: fim do Hashira, tenants pelo Kanri e RLS nos produtos](https://github.com/kumi-blocks/architecture/blob/develop/adr/21-fim-do-hashira-tenants-pelo-kanri-e-rls-nos-produtos.md)
+- [23: Kiroku, a trilha de auditoria do cliente](https://github.com/kumi-blocks/architecture/blob/develop/adr/23-kiroku-trilha-de-auditoria-do-cliente.md)
+- [25: correções do Kiroku, revogação, ator de app e produto contratado](https://github.com/kumi-blocks/architecture/blob/develop/adr/25-correcoes-do-kiroku-revogacao-ator-de-app-produto-contratado.md)
+- [32: escopos, profiles e áreas do console](https://github.com/kumi-blocks/architecture/blob/develop/adr/32-escopos-perfis-e-areas-do-console.md)
