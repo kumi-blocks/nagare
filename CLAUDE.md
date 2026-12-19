@@ -24,7 +24,7 @@
 
 # Gotchas
 
-- `go.mod` replaces every lib with `../libs`. Keep a `libs` checkout next to this repo. CI uses `GOWORK=off`.
+- `go.mod` requires the libs by published version, with no `replace`. Bump them with tools `scripts/release/libs-bump.sh <version>`; try an unreleased libs change from a `go.work` outside the repos. CI uses `GOWORK=off`.
 - `make lint` includes `mk/api.mk` from `../../tools/kumi-apitools` or clones it into `~/.cache/kumi`. The first run needs network.
 - The `dispatch`, `cleanup` and `relay` workers need `NAGARE_JOBS_DATABASE_URL`, a role different from `DATABASE_URL`. `migrate` refuses superuser, `BYPASSRLS` or table-owner roles.
 - Nagare never creates Kafka topics. `nagare.audit.v1` comes from the environment provisioning.
