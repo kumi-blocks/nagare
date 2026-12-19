@@ -1,20 +1,25 @@
 name: openapi
 
-# The contract is generated from the code (huma, ADR 10 and 12). On the release PRs to main it checks lint, oasdiff and
-# the drift of api/openapi/nagare.v1.yaml; when one is merged it opens the docs PR. On develop, the unit tests check the drift.
+# The contract is generated from the code (huma, ADR 10). Pull requests to develop check drift, lint and breaking changes
+# against the contract published in kumi-api-docs; the label api-breaking lets a breaking change through. A push to
+# develop that changes api/openapi/nagare.v1.yaml opens or updates the docs pull request (ADR 38).
 on:
   pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, closed]
-    paths: ['api/openapi/**', 'internal/webhooks/httpapi/**', 'internal/errcodes/**', 'go.mod', '.github/workflows/openapi.yml']
+    branches: [develop]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    paths: ['api/openapi/**', 'internal/**', 'cmd/**', 'go.mod', '.github/workflows/openapi.yml']
+  push:
+    branches: [develop]
+    paths: ['api/openapi/nagare.v1.yaml', '.github/workflows/openapi.yml']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   openapi:
-    if: github.event.action != 'closed' || (github.event.pull_request.merged && github.base_ref == 'main')
-    uses: kumi-blocks/tools/.github/workflows/openapi-publish.yml@main
+    if: ${{ !github.event.pull_request.draft }}
+    uses: kumi-blocks/tools/.github/workflows/openapi-publish.yml@develop
     with:
       service: nagare
       title: Webhooks
@@ -22,9 +27,7 @@ jobs:
       language: go
       export-command: go run ./cmd/platform-nagare openapi
       contract: api/openapi/nagare.v1.yaml
-      allow-breaking: false
+      allow-breaking: ${{ contains(github.event.pull_request.labels.*.name, 'api-breaking') }}
     secrets:
-      KUMI_CI_APP_ID: ${{ secrets.KUMI_CI_APP_ID }}
-      KUMI_CI_APP_PRIVATE_KEY: ${{ secrets.KUMI_CI_APP_PRIVATE_KEY }}
-      KUMI_RELEASE_APP_ID: ${{ secrets.KUMI_RELEASE_APP_ID }}
-      KUMI_RELEASE_APP_PRIVATE_KEY: ${{ secrets.KUMI_RELEASE_APP_PRIVATE_KEY }}
+      KUMI_DOCS_APP_ID: ${{ secrets.KUMI_DOCS_APP_ID }}
+      KUMI_DOCS_APP_PRIVATE_KEY: ${{ secrets.KUMI_DOCS_APP_PRIVATE_KEY }}
