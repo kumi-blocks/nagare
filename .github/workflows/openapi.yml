@@ -1,10 +1,10 @@
 name: openapi
 
-# The contract is generated from the code (huma, ADR 10 and 12). On the PRs to develop and main it only checks lint,
-# oasdiff and the drift of api/openapi/nagare.v1.yaml; when the release PR is merged into main it opens the docs PR.
+# The contract is generated from the code (huma, ADR 10 and 12). On the release PRs to main it checks lint, oasdiff and
+# the drift of api/openapi/nagare.v1.yaml; when one is merged it opens the docs PR. On develop, the unit tests check the drift.
 on:
   pull_request:
-    branches: [develop, main]
+    branches: [main]
     types: [opened, synchronize, reopened, closed]
     paths: ['api/openapi/**', 'internal/webhooks/httpapi/**', 'internal/errcodes/**', 'go.mod', '.github/workflows/openapi.yml']
 

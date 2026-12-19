@@ -1,5 +1,7 @@
 name: ci
 
+# Pull requests and merges to develop run only the build, lint and unit tests. The Testcontainers suites run with
+# make locally and through the integration workflow, started by hand.
 on:
   pull_request:
     branches: [develop, main]
@@ -11,32 +13,45 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
-jobs:
-  go:
-    if: ${{ !github.event.pull_request.draft && (github.base_ref != 'main' || startsWith(github.head_ref, 'hotfix/')) }}
-    uses: kumi-blocks/tools/.github/workflows/go-ci.yml@develop
-    with:
-      integration-targets: '["test-integration"]'
-    secrets: inherit
+env:
+  GOWORK: "off"
 
-  ci-ok:
-    if: ${{ always() && github.event_name == 'pull_request' && !github.event.pull_request.draft && (github.base_ref != 'main' || startsWith(github.head_ref, 'hotfix/')) }}
-    needs: [go]
+# go.mod resolves the libs from a sibling checkout.
+jobs:
+  check:
+    name: Build, lint and unit tests
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: All CI jobs passed
-        env:
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: test "$FAILED" = false
+      - uses: actions/checkout@v7
+        with:
+          path: nagare
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: kumi-blocks/libs
+          ref: develop
+          path: libs
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: nagare/go.mod
+          cache-dependency-path: nagare/go.sum
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          install-only: true
+      - run: make -C nagare build lint test
 
   cd:
-    needs: [go, ci-ok]
-    if: ${{ !failure() && !cancelled() && !github.event.pull_request.draft && (github.base_ref == 'develop' || github.ref == 'refs/heads/develop') }}
+    needs: [check]
+    if: ${{ github.event_name == 'push' }}
     uses: kumi-blocks/tools/.github/workflows/cd.yml@develop
     permissions:
       contents: read
