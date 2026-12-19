@@ -6,9 +6,10 @@ on:
     types: [opened, edited, synchronize, reopened, closed]
   push:
     branches: [main]
+    tags: ['v*', '**/v*']
 
 concurrency:
-  group: release-${{ github.event.pull_request.number || github.sha }}
+  group: release-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
 
 permissions:
@@ -23,7 +24,5 @@ jobs:
       issues: write
       pull-requests: read
     with:
-      images: '[{"name": "platform-nagare", "target": "service"}]'
-      docs-block: nagare
-      gitops-file: environments/release/platform-nagare/image.yaml
+      images: '[{"name": "nagare"}]'
     secrets: inherit

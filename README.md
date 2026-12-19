@@ -143,7 +143,7 @@ Também conferem o contrato de erros de todas as rotas, a licença vencida (só 
 
 Os tenants dos testes são de um registro (`tenanttest.NewFixture`) e dividem um schema, como em produção. Os testes de isolamento conferem que outro tenant não vê assinatura, entrega nem evento pela API; que um `SELECT` sem `WHERE`, com o role da API e com o de jobs, só devolve o próprio tenant em toda tabela com `tenant_id`; que sem tenant (inclusive numa conexão que já teve um) nada aparece e o insert é recusado; que toda tabela força o RLS com a política de `NULLIF`; e que o `migrate` recusa um role de aplicação ou de jobs com `BYPASSRLS`, superuser ou herdeiro do dono. O BYOC roda com `TENANCY_FEED=file` e um tenant.
 
-O `go.mod` aponta as libs para `../libs` com `replace`. Clone o repositório `libs` ao lado do Nagare e rode com `GOWORK=off`, como o CI.
+O `go.mod` pede as libs pela versão publicada. Rode com `GOWORK=off`, como o CI.
 
 ## ADRs
 

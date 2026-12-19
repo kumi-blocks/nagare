@@ -17,16 +17,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          path: nagare
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: kumi-blocks/libs
-          ref: develop
-          path: libs
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
-          go-version-file: nagare/go.mod
-          cache-dependency-path: nagare/go.sum
-      - run: make -C nagare test-integration
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: make test-integration
