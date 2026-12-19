@@ -41,3 +41,10 @@ func TestUpdatedAuditNamesTheChangedFields(t *testing.T) {
 		t.Errorf("record = %+v", record)
 	}
 }
+
+func TestDisabledAuditCarriesTheReason(t *testing.T) {
+	sub := NewSubscription(ids.NewV7(), "https://a.example.com/in", Filters{"kura.*"}, "", time.Now())
+	if record := NewSubscriptionDisabledAudit(sub, DisabledEndpointGone, time.Now()); record.Reason != "endpoint_gone" || record.Action != AuditSubscriptionDisabled {
+		t.Errorf("record = %+v", record)
+	}
+}
