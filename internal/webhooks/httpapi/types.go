@@ -80,7 +80,7 @@ type Delivery struct {
 	NextAttemptAt      *time.Time `json:"next_attempt_at,omitempty" doc:"Present while pending."`
 	LastAttemptAt      *time.Time `json:"last_attempt_at,omitempty"`
 	LastResponseStatus *int32     `json:"last_response_status,omitempty"`
-	LastError          string     `json:"last_error,omitempty" doc:"Network or timeout error of the last attempt."`
+	LastError          string     `json:"last_error,omitempty" doc:"Network or timeout error of the last attempt, or why the delivery ended without one."`
 	DeliveredAt        *time.Time `json:"delivered_at,omitempty"`
 	CreatedAt          time.Time  `json:"created_at"`
 }

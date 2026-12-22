@@ -50,7 +50,7 @@ components:
           format: date-time
           type: string
         last_error:
-          description: Network or timeout error of the last attempt.
+          description: Network or timeout error of the last attempt, or why the delivery ended without one.
           type: string
         last_response_status:
           format: int32
@@ -522,8 +522,11 @@ info:
     ## Tenant
     The tenant comes only from the `tid` claim of the access token. It never appears in the path, the body or a header. The scope of each operation is in its `security` requirement (`bearerAuth`).
 
+    ## On and off
+    Nagare is an extension the tenant turns on and off in Kanri, 2 minutes after it asks. While it is off every operation answers `403` `KUMI-0018`, no event is kept and no webhook is sent; the deliveries that were waiting become `dead`, with the reason in `last_error`. The subscriptions and their secrets stay. When it is on again they receive the events from then on: the events of the period it was off are not recovered, and the deliveries that ended are sent again only on request, with `retry`, `replays` or `recover`.
+
     ## Event types
-    `GET /nagare/v1/event-types` lists the types a subscription can receive: those of the products the tenant contracted. A filter in `event_types` is a type (`kura.transaction.created.v1`) or a prefix ending in `.*` at a segment boundary (`kura.transaction.*`, `kura.*`). A filter that matches no type of any product is `422` `NAGARE-0002`; one that matches only types of products the tenant did not contract is `403` `KUMI-0003`. A subscription receives only events that happened after it was created. When the tenant stops contracting a product, its subscriptions stay as they are and stop receiving the events of that product; the events already received stay readable for the retention.
+    `GET /nagare/v1/event-types` lists the types a subscription can receive: those of the products the tenant contracted and of their extensions. A filter in `event_types` is a type (`kura.transaction.created.v1`) or a prefix ending in `.*` at a segment boundary (`kura.transaction.*`, `kura.*`). A filter that matches no type of any product is `422` `NAGARE-0002`; one that matches only types of products the tenant did not contract is `403` `KUMI-0003`. A subscription receives only events that happened after it was created. When the tenant stops contracting a product, its subscriptions stay as they are and stop receiving the events of that product; the events already received stay readable for the retention.
 
     ## Delivery
     Each event is sent as a structured CloudEvent (`application/cloudevents+json`) with the [Standard Webhooks](https://www.standardwebhooks.com/) headers:
@@ -639,6 +642,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -647,6 +657,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -728,6 +739,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
       x-kumi-surface: query
   /nagare/v1/events:
     get:
@@ -855,6 +867,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -863,6 +882,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -967,6 +987,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
         - NAGARE-0005
       x-kumi-surface: query
   /nagare/v1/events/{event_id}:
@@ -1056,6 +1077,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -1064,6 +1092,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -1168,6 +1197,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
       x-kumi-surface: query
   /nagare/v1/events/{event_id}/redeliver:
     post:
@@ -1263,6 +1293,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -1271,6 +1308,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -1424,6 +1462,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
         - NAGARE-0004
         - NAGARE-0006
         - NAGARE-0007
@@ -1533,6 +1572,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -1541,6 +1587,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -1623,6 +1670,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
       x-kumi-surface: query
     post:
       description: "Answers the secret once. There is no `Idempotency-Key`: replaying the answer would mean storing the secret in clear. A retry after a lost answer creates a second subscription; delete the one you did not keep."
@@ -1720,6 +1768,13 @@ paths:
                     status: 403
                     title: License expired
                     type: https://kumi.dev/errors/KUMI-0017
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -1729,6 +1784,7 @@ paths:
                           - KUMI-0003
                           - KUMI-0004
                           - KUMI-0017
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -1848,6 +1904,7 @@ paths:
         - KUMI-0014
         - KUMI-0015
         - KUMI-0017
+        - KUMI-0018
         - NAGARE-0001
         - NAGARE-0002
         - NAGARE-0003
@@ -1935,6 +1992,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -1943,6 +2007,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -2046,6 +2111,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
       x-kumi-surface: write
     get:
       operationId: getSubscription
@@ -2133,6 +2199,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -2141,6 +2214,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -2244,6 +2318,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
       x-kumi-surface: query
     patch:
       description: "Only the fields sent change. `status: paused` stops sending; new deliveries keep being created and wait, and still become `dead` 72 h after they were created. `status: active` on a `disabled` subscription turns it back on with a fresh failure count; call `recover` for what it missed."
@@ -2338,6 +2413,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -2346,6 +2428,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -2478,6 +2561,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
         - NAGARE-0001
         - NAGARE-0002
       x-kumi-surface: write
@@ -2605,6 +2689,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -2613,6 +2704,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -2717,6 +2809,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
       x-kumi-surface: query
   /nagare/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}:
     get:
@@ -2813,6 +2906,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -2821,6 +2921,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -2924,6 +3025,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
       x-kumi-surface: query
   /nagare/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/retry:
     post:
@@ -3021,6 +3123,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -3029,6 +3138,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -3153,6 +3263,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
         - NAGARE-0004
       x-kumi-surface: write
   /nagare/v1/subscriptions/{subscription_id}/recover:
@@ -3249,6 +3360,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -3257,6 +3375,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -3381,6 +3500,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
         - NAGARE-0006
       x-kumi-surface: write
   /nagare/v1/subscriptions/{subscription_id}/replays:
@@ -3477,6 +3597,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -3485,6 +3612,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -3588,6 +3716,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
       x-kumi-surface: write
   /nagare/v1/subscriptions/{subscription_id}/secret/rotate:
     post:
@@ -3687,6 +3816,13 @@ paths:
                     status: 403
                     title: Insufficient scope
                     type: https://kumi.dev/errors/KUMI-0004
+                KUMI-0018:
+                  summary: Extension disabled
+                  value:
+                    code: KUMI-0018
+                    status: 403
+                    title: Extension disabled
+                    type: https://kumi.dev/errors/KUMI-0018
               schema:
                 allOf:
                   - $ref: "#/components/schemas/Problem"
@@ -3695,6 +3831,7 @@ paths:
                         enum:
                           - KUMI-0003
                           - KUMI-0004
+                          - KUMI-0018
                         type: string
                     type: object
           description: Forbidden
@@ -3798,6 +3935,7 @@ paths:
         - KUMI-0013
         - KUMI-0014
         - KUMI-0015
+        - KUMI-0018
       x-kumi-surface: write
 servers:
   - description: Edge
@@ -3896,6 +4034,10 @@ x-kumi-errors:
     name: license_expired
     status: 403
     title: License expired
+  - code: KUMI-0018
+    name: extension_disabled
+    status: 403
+    title: Extension disabled
   - code: NAGARE-0001
     name: invalid_webhook_url
     status: 422

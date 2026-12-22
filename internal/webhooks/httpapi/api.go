@@ -35,8 +35,13 @@ const apiDescription = "Webhook subscriptions of Nagare, the Kumi streaming hub:
 	"## Tenant\n" +
 	"The tenant comes only from the `tid` claim of the access token. It never appears in the path, the body or a header. " +
 	"The scope of each operation is in its `security` requirement (`bearerAuth`).\n\n" +
+	"## On and off\n" +
+	"Nagare is an extension the tenant turns on and off in Kanri, 2 minutes after it asks. While it is off every operation answers `403` `KUMI-0018`, " +
+	"no event is kept and no webhook is sent; the deliveries that were waiting become `dead`, with the reason in `last_error`. " +
+	"The subscriptions and their secrets stay. When it is on again they receive the events from then on: the events of the " +
+	"period it was off are not recovered, and the deliveries that ended are sent again only on request, with `retry`, `replays` or `recover`.\n\n" +
 	"## Event types\n" +
-	"`GET /nagare/v1/event-types` lists the types a subscription can receive: those of the products the tenant contracted. " +
+	"`GET /nagare/v1/event-types` lists the types a subscription can receive: those of the products the tenant contracted and of their extensions. " +
 	"A filter in `event_types` is a type (`kura.transaction.created.v1`) or a prefix ending in `.*` at a segment boundary " +
 	"(`kura.transaction.*`, `kura.*`). A filter that matches no type of any product is `422` `NAGARE-0002`; one that matches " +
 	"only types of products the tenant did not contract is `403` `KUMI-0003`. A subscription receives only events that " +
@@ -138,10 +143,10 @@ func NewConfig() huma.Config {
 	return config
 }
 
-// ListChain is what every route can answer: the kumi-auth and runtime chain plus KUMI-0003, which kumi-tenancy
-// answers when the tenant did not contract Nagare.
+// ListChain is what every route can answer: the kumi-auth and runtime chain plus what kumi-tenancy answers when the
+// tenant has Nagare off, KUMI-0018, or has a record older than the extensions without it, KUMI-0003.
 func ListChain() []errs.Definition {
-	return append(apierr.DefaultChain(), errs.ModuleNotContracted)
+	return append(apierr.DefaultChain(), errs.ModuleNotContracted, errs.ExtensionDisabled)
 }
 
 // NewAPI registers every operation on mux. Arrays are not nullable: a nil slice is never answered and a null array
