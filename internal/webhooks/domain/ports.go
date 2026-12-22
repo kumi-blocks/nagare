@@ -85,6 +85,9 @@ type DeliveryRepository interface {
 	CountEndpointFailure(ctx context.Context, subscriptionID ids.UUID, now time.Time, gap time.Duration) (EndpointFailure, error)
 	BlockEndpoint(ctx context.Context, subscriptionID ids.UUID, until time.Time) error
 	ExpireDeliveries(ctx context.Context, now time.Time) (int, error)
+	// EndPendingDeliveries turns dead, with reason as the last error, the pending deliveries created up to now that no
+	// worker is sending; one created later is of a tenant that turned Nagare on again.
+	EndPendingDeliveries(ctx context.Context, now time.Time, reason string) (int, error)
 	RequeueDelivery(ctx context.Context, subscriptionID, deliveryID ids.UUID, now, expiresAt time.Time) (Delivery, error)
 	RequeueDeadDeliveries(ctx context.Context, req ReplayRequest) (int, error)
 	PurgeBefore(ctx context.Context, cutoff time.Time) (int, error)

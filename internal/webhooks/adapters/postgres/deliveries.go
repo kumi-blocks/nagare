@@ -259,6 +259,17 @@ func (s *Store) ExpireDeliveries(ctx context.Context, now time.Time) (int, error
 	return expired, err
 }
 
+func (s *Store) EndPendingDeliveries(ctx context.Context, now time.Time, reason string) (int, error) {
+	var ended int
+	err := s.runOperation(ctx, "end_pending_deliveries", func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE deliveries SET status = 'dead', next_attempt_at = NULL, lease_until = NULL, last_error = $2
+			WHERE status = 'pending' AND created_at <= $1 AND (lease_until IS NULL OR lease_until <= $1)`, now, reason)
+		ended = int(tag.RowsAffected())
+		return err
+	})
+	return ended, err
+}
+
 func (s *Store) RequeueDelivery(ctx context.Context, subscriptionID, deliveryID ids.UUID, now, expiresAt time.Time) (domain.Delivery, error) {
 	var delivery domain.Delivery
 	err := s.runOperation(ctx, "requeue_delivery", func(ctx context.Context, tx pgx.Tx) error {

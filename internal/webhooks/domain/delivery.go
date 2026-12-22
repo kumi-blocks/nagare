@@ -13,6 +13,9 @@ const (
 	DeliveryDelivered DeliveryStatus = "delivered"
 	DeliveryDead      DeliveryStatus = "dead"
 
+	// EndedByExtensionOff is the last_error the client reads on a delivery that turning Nagare off ended.
+	EndedByExtensionOff = "nagare was turned off before the delivery was sent"
+
 	MaxReplayBatch = 10_000
 )
 

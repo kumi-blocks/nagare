@@ -38,7 +38,7 @@ func newDispatchMetrics() (dispatchMetrics, error) {
 	if err != nil {
 		return dispatchMetrics{}, err
 	}
-	dead, err := meter.Int64Counter(DeadMetric, metric.WithDescription("Deliveries that became dead, by reason: attempts or expired."))
+	dead, err := meter.Int64Counter(DeadMetric, metric.WithDescription("Deliveries that became dead, by reason: attempts, expired or extension_off."))
 	if err != nil {
 		return dispatchMetrics{}, err
 	}

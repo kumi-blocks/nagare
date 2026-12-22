@@ -24,7 +24,7 @@ type IngestEventDeps struct {
 
 // IngestEvent keeps an event once and creates one delivery per subscription that receives it. The event id and
 // the (subscription, event) pair are unique, so reading the same event again creates nothing (ADR-0020). An event of a
-// product the tenant does not contract is neither kept nor delivered (ADR 08 section 8, ADR 25).
+// module the tenant does not contract is neither kept nor delivered (ADR 08 section 8, ADR 25).
 type IngestEvent struct {
 	deps IngestEventDeps
 }
