@@ -51,11 +51,11 @@ func (uc *IngestEvent) Execute(ctx context.Context, event domain.Event) (created
 	if !json.Valid(event.Data) {
 		return 0, ErrInvalidEventData{EventID: event.ID}
 	}
-	products, err := readContractedProducts(ctx, uc.deps.Contracts)
+	modules, err := readContractedModules(ctx, uc.deps.Contracts)
 	if err != nil {
 		return 0, err
 	}
-	if !domain.IsContracted(event.Type, products) {
+	if !domain.IsContracted(event.Type, modules) {
 		return 0, nil
 	}
 	now := uc.deps.Clock.Now()

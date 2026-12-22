@@ -19,17 +19,17 @@ func NewListEventTypes(catalog domain.Catalog, contracts domain.Contracts) *List
 	return &ListEventTypes{catalog: catalog, contracts: contracts}
 }
 
-// Execute lists the types the tenant can subscribe to: those of the products it contracted (ADR 25).
+// Execute lists the types the tenant can subscribe to: those of the products it contracted and their extensions (ADR 25, ADR 41).
 func (uc *ListEventTypes) Execute(ctx context.Context) ([]domain.EventType, error) {
 	tenant, err := tenancy.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	products, ok := uc.contracts.ListProducts(tenant.ID)
+	modules, ok := uc.contracts.ListModules(tenant.ID)
 	if !ok {
 		return nil, domain.ErrTenantNotInRegistry
 	}
-	return uc.catalog.KeepContracted(products).ListTypes(), nil
+	return uc.catalog.KeepContracted(modules).ListTypes(), nil
 }
 
 type GetSubscription struct {

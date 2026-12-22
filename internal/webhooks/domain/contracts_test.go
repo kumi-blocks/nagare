@@ -29,8 +29,8 @@ func TestKeepContractedListsOnlyTheTypesOfTheContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range catalog.KeepContracted([]string{"nagare", "kiroku"}).ListTypes() {
-		if product := ReadProduct(entry.Type); product != "kiroku" && product != OriginNagare {
-			t.Errorf("%s listed without its product", entry.Type)
+		if module := ReadModule(entry.Type); module != "kiroku" && module != OriginNagare {
+			t.Errorf("%s listed without its module", entry.Type)
 		}
 	}
 	if !slices.ContainsFunc(catalog.KeepContracted([]string{"kura"}).ListTypes(), func(e EventType) bool { return e.Type == "kura.transaction.created.v1" }) {

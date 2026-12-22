@@ -33,11 +33,11 @@ func (uc *UpdateSubscription) Execute(ctx context.Context, in UpdateSubscription
 	defer func() { endWebhooksSpan(span, err) }()
 
 	if in.Change.EventTypes != nil {
-		products, readErr := readContractedProducts(ctx, uc.contracts)
+		modules, readErr := readContractedModules(ctx, uc.contracts)
 		if readErr != nil {
 			return out, readErr
 		}
-		if err = uc.catalog.CheckContractedFilters(in.Change.EventTypes, products); err != nil {
+		if err = uc.catalog.CheckContractedFilters(in.Change.EventTypes, modules); err != nil {
 			return out, err
 		}
 	}

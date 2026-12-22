@@ -9,16 +9,34 @@ import (
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 )
 
-func TestContractsListTheProductsOfTheRegistryRecord(t *testing.T) {
-	registry := tenantregistry.New()
-	tenant := ids.NewV7()
-	registry.Apply(tenantregistry.Record{TenantID: tenant, Version: 1, Status: tenancy.StatusSuspended,
-		Products: map[string]tenancy.Entitlement{"nagare": {}, "kura": {}}})
-	contracts := NewContracts(registry)
-	if products, ok := contracts.ListProducts(tenant); !ok || !slices.Equal(products, []string{"kura", "nagare"}) {
-		t.Fatalf("products = %v, %v", products, ok)
+func TestContractsListTheProductsAndTheExtensionsOfTheRegistryRecord(t *testing.T) {
+	kura := map[string]tenancy.Entitlement{"kura": {}}
+	cases := map[string]struct {
+		record tenantregistry.Record
+		want   []string
+	}{
+		"products and extensions": {
+			tenantregistry.Record{Products: kura, Extensions: map[string]tenantregistry.Extension{"nagare": {AlwaysOn: true}, "kiroku": {}}},
+			[]string{"kiroku", "kura", "nagare"},
+		},
+		"the format before the extensions": {
+			tenantregistry.Record{Products: map[string]tenancy.Entitlement{"nagare": {}, "kura": {}}},
+			[]string{"kura", "nagare"},
+		},
+		"the same name in both": {
+			tenantregistry.Record{Products: map[string]tenancy.Entitlement{"nagare": {}, "kura": {}}, Extensions: map[string]tenantregistry.Extension{"nagare": {}}},
+			[]string{"kura", "nagare"},
+		},
 	}
-	if _, ok := contracts.ListProducts(ids.NewV7()); ok {
+	for name, c := range cases {
+		registry := tenantregistry.New()
+		c.record.TenantID, c.record.Version, c.record.Status = ids.NewV7(), 1, tenancy.StatusSuspended
+		registry.Apply(c.record)
+		if modules, ok := NewContracts(registry).ListModules(c.record.TenantID); !ok || !slices.Equal(modules, c.want) {
+			t.Errorf("%s: modules = %v, %v", name, modules, ok)
+		}
+	}
+	if _, ok := NewContracts(tenantregistry.New()).ListModules(ids.NewV7()); ok {
 		t.Fatal("an unknown tenant has no contract")
 	}
 }

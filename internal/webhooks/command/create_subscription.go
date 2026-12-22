@@ -58,11 +58,11 @@ func (uc *CreateSubscription) Execute(ctx context.Context, in CreateSubscription
 	if err != nil {
 		return out, err
 	}
-	products, err := readContractedProducts(ctx, uc.deps.Contracts)
+	modules, err := readContractedModules(ctx, uc.deps.Contracts)
 	if err != nil {
 		return out, err
 	}
-	if err = uc.deps.Catalog.CheckContractedFilters(in.EventTypes, products); err != nil {
+	if err = uc.deps.Catalog.CheckContractedFilters(in.EventTypes, modules); err != nil {
 		return out, err
 	}
 	if err = uc.deps.Guard.CheckURL(ctx, in.URL); err != nil {
