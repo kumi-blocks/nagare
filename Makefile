@@ -11,7 +11,18 @@ SQUAWK_CHECK := $(SQUAWK) -c migrations/.squawk.toml --reporter gcc
 CHECK_IGNORE_REASONS := awk 'FNR == 1 { prev = "" } /^[[:space:]]*-- squawk-ignore/ && prev !~ /^[[:space:]]*-- reason: [^[:space:]]/ { printf "%s:%d: squawk-ignore needs a \"-- reason: ...\" line right above it\n", FILENAME, FNR; bad = 1 } { prev = $$0 } END { exit bad }'
 MIGRATIONS := $(wildcard migrations/nagare/*.sql)
 
-.PHONY: build build-dev openapi test test-integration lint run migrate migrate-status migrate-lint
+# The development license holds the hash of the tenants file (ADR 39), so make issues it again when the file changes. Its
+# key is generated here, only the kumi_dev build trusts it, and the folder stays out of the repository. A folder serves
+# one repository: the license of another one has another tenants file.
+KUMI_CONFIG_DIR ?= $(CURDIR)/config
+KUMI_LICENSE_DIR ?= $(HOME)/.kumi/dev-license/nagare
+DEV_KEY := $(KUMI_LICENSE_DIR)/dev-key.pem
+DEV_TRUSTED_KEYS := $(KUMI_LICENSE_DIR)/trusted_keys.json
+DEV_LICENSE := $(KUMI_LICENSE_DIR)/license.jwt
+LICENSE_CLI_DIR ?= ../tools/kumi-license
+LICENSE_CLI := bin/kumi-license
+
+.PHONY: build build-dev openapi tenants dev-license test test-integration lint run migrate migrate-status migrate-lint
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/platform-nagare ./cmd/platform-nagare
@@ -22,6 +33,10 @@ build-dev:
 
 openapi:
 	go test ./internal/webhooks/httpapi -run TestCommittedSpecIsWhatTheCodeServes -count=1 -update
+
+# tenants rewrites config/tenants.json with the bytes registry.EncodeFile gives, after an edit by hand.
+tenants:
+	go test ./internal/platform/bootstrap -run TestTheCommittedDevTenants -count=1 -update
 
 test:
 	go test -race -count=1 -cover ./...
@@ -36,16 +51,33 @@ lint: migrate-lint api-lint
 	golangci-lint run --build-tags integration ./...
 
 run migrate migrate-status: export KUMI_ENV ?= local
-run migrate migrate-status: export KUMI_CONFIG_DIR ?= $(CURDIR)/config
-run: build-dev
+run migrate migrate-status: export KUMI_CONFIG_DIR := $(KUMI_CONFIG_DIR)
+run migrate migrate-status: export KUMI_LICENSE_DIR := $(KUMI_LICENSE_DIR)
+run: build-dev dev-license
 	./bin/platform-nagare migrate up
 	./bin/platform-nagare
 
-migrate:
+migrate: dev-license
 	go run -tags kumi_dev ./cmd/platform-nagare migrate up
 
 migrate-status:
 	go run ./cmd/platform-nagare migrate status
+
+dev-license: $(DEV_LICENSE)
+
+$(DEV_LICENSE): $(KUMI_CONFIG_DIR)/tenants.json $(DEV_KEY) | $(LICENSE_CLI)
+	$(LICENSE_CLI) public-key -key-stdin < $(DEV_KEY) | sed 's/.*/{"keys": [&]}/' > $(DEV_TRUSTED_KEYS)
+	$(LICENSE_CLI) issue -key-stdin -customer dev -deployment-id dev -products kura -tenants-file $< \
+		-expires-at 2099-12-31T00:00:00Z -out $@ < $(DEV_KEY)
+
+$(DEV_KEY):
+	@test ! -e $(DEV_TRUSTED_KEYS) || (echo "$(KUMI_LICENSE_DIR) has keys that make did not create, use another KUMI_LICENSE_DIR" && exit 1)
+	mkdir -p -m 700 $(KUMI_LICENSE_DIR)
+	umask 077 && openssl ecparam -name prime256v1 -genkey -noout -out $@
+
+$(LICENSE_CLI): $(wildcard $(LICENSE_CLI_DIR)/*.go)
+	@test -d $(LICENSE_CLI_DIR) || (echo "clone kumi-blocks/tools and kumi-blocks/libs next to this repository, or set LICENSE_CLI_DIR" && exit 1)
+	cd $(LICENSE_CLI_DIR) && GOWORK=off go build -o $(abspath $@) .
 
 migrate-lint: $(SQUAWK)
 	$(SQUAWK_CHECK) $(MIGRATIONS)

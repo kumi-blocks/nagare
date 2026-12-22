@@ -1,11 +1,11 @@
 # platform-nagare
 
-Binário do Nagare, o hub de streaming da plataforma Kumi. Ele leva ao cliente os eventos dos produtos que o tenant contratou: consome os tópicos do Kura e do Kiroku, cria uma entrega por assinatura do tenant e chama o endpoint do cliente com assinatura Standard Webhooks, novas tentativas, DLQ e reenvio manual. O cliente também lê os eventos por cursor em `/nagare/v1/events`. Todo tenant com algum produto recebe o Nagare incluído.
+Binário do Nagare, o hub de streaming da plataforma Kumi. O Nagare é uma extensão, não um produto: vem com qualquer produto contratado, e o cliente a liga e desliga no Kanri (ADR 41). Ele leva ao cliente os eventos dos produtos que o tenant contratou e das extensões deles: consome os tópicos do Kura e do Kiroku, cria uma entrega por assinatura do tenant e chama o endpoint do cliente com assinatura Standard Webhooks, novas tentativas, DLQ e reenvio manual. O cliente também lê os eventos por cursor em `/nagare/v1/events`.
 
 | Deployment | `RUN_MODE` | O que roda |
 |---|---|---|
 | `platform-nagare-api` | `api` | `/nagare/v1/event-types`, `/nagare/v1/subscriptions` e as entregas |
-| `platform-nagare-delivery-worker` | `worker`, `NAGARE_WORKERS=ingest,dispatch,cleanup,relay` | consumo dos tópicos do Kura e do Kiroku, despacho por tenant, limpeza e o relay do outbox do próprio Nagare |
+| `platform-nagare-delivery-worker` | `worker`, `NAGARE_WORKERS=ingest,dispatch,cleanup,relay` | consumo dos tópicos do Kura e do Kiroku, despacho por tenant, limpeza e o relay do outbox do próprio Nagare. Com o Nagare desligado, só uma passada por hora |
 
 `RUN_MODE=all` roda API e workers no mesmo processo (dev e BYOC pequeno).
 
@@ -15,7 +15,8 @@ Comandos em [Rodar](#rodar) e [Testar](#testar).
 
 - Entregar cada evento do cliente pelo menos uma vez, assinado, com novas tentativas, circuito por assinatura e reentrega manual.
 - Deixar o cliente recuperar o que perdeu: leitura por cursor, `recover`, `replays` e `redeliver` (ADR 18).
-- Entregar só eventos dos produtos que o tenant contratou.
+- Entregar só eventos dos produtos que o tenant contratou e das extensões deles.
+- Não dar trabalho para um tenant que desligou o Nagare: nenhuma transação por evento, nenhum loop rápido.
 - Não produz eventos de negócio nem guarda a trilha de auditoria: os eventos vêm dos produtos, e a trilha é do Kiroku.
 
 ## Contrato
@@ -51,9 +52,18 @@ A ordem em cada rota é a do ADR 02: token, escopo (do spec), tenant e rate limi
 
 ### Licença
 
-O processo não sobe sem licença válida para o produto `nagare` (`kumi-license`), em todo modo de execução. Licença vencida sobe; aí só a criação de assinatura é recusada (`403 KUMI-0017`) e o `migrate up` também recusa. Leituras, alteração, exclusão, rotação de segredo, retry, replay e as entregas seguem (ADR 12). O arquivo é relido a cada `LICENSE_CHECK_EVERY` e a métrica é `kumi.license.days_remaining`.
+O processo não sobe sem licença válida (`kumi-license`), em todo modo de execução. Serve qualquer licença com ao menos um produto: extensões não entram na licença (ADR 39). Licença vencida sobe; aí só a criação de assinatura é recusada (`403 KUMI-0017`) e o `migrate up` também recusa. Leituras, alteração, exclusão, rotação de segredo, retry, replay e as entregas seguem (ADR 12). O arquivo é relido a cada `LICENSE_CHECK_EVERY` e a métrica é `kumi.license.days_remaining`.
 
-As chaves confiáveis vêm do binário. Enquanto a chave do Kanri não está no `trusted_keys.json` do `kumi-license`, só um binário compilado com `-tags kumi_dev` (`make build-dev`, `make run`) sobe, confiando também nas chaves de `LICENSE_DEV_TRUSTED_KEYS_FILE`. Para rodar local, gere um par de chaves seu, emita uma licença com `kumi-license issue` e aponte `KUMI_LICENSE_DIR` para a pasta com `license.jwt` e `trusted_keys.json`.
+A licença e a fonte dos tenants precisam combinar, e o serviço confere ao subir (o `migrate up` não):
+
+| `TENANCY_FEED` | Licença exigida |
+|---|---|
+| `file` | com `registry_sha256`, igual ao SHA-256 dos bytes do `tenants.json`. Um espaço a mais já não bate |
+| `kafka` | sem `registry_sha256` |
+
+Num reload com um par que não bate, o serviço relê a licença, compara de novo e, se ainda não bate, segue com o último arquivo bom e tenta na leitura seguinte. A métrica é `kumi.license.registry_mismatch`.
+
+As chaves confiáveis vêm do binário. Só um binário compilado com `-tags kumi_dev` (`make build-dev`, `make run`) confia também nas chaves de `LICENSE_DEV_TRUSTED_KEYS_FILE`. A licença de desenvolvimento é emitida pelo `make dev-license`, ver [Rodar](#rodar).
 
 - O segredo `whsec_...` só aparece na criação e na rotação. No banco ele fica cifrado pela porta `SecretCipher`, implementada sobre a porta de chaves do `kumi-keys`: envelope `kk1.<provedor>.…` com uma DEK por segredo e o tenant no contexto. O provedor (`vault`, `local` ou `aws`) vem das variáveis `KEYS_*`.
 - A URL do cliente passa pela política de egress na criação, na edição e de novo no `Dialer` de cada envio (`internal/webhooks/adapters/egress`).
@@ -65,7 +75,6 @@ O perfil `local` (`config/local.env`) roda na sua máquina contra a infra do amb
 ```bash
 export KUMI_DEV_HOST=<host do ambiente de dev>
 export NAGARE_VAULT_TOKEN=<token do Vault de dev>
-export KUMI_LICENSE_DIR=<pasta com license.jwt e trusted_keys.json>
 ```
 
 ```bash
@@ -73,6 +82,18 @@ make run
 ```
 
 `make run` compila com `-tags kumi_dev`, cria (se faltar) e migra o banco `nagare_<usuário>` e sobe API e workers (`:8140`, admin em `:8141`). `KUMI_DEV_USER` (padrão: o usuário do sistema) isola o banco e os consumer groups. `make migrate` e `make migrate-status` usam o mesmo perfil.
+
+### Licença de desenvolvimento
+
+`make run` e `make migrate` chamam `make dev-license`, que usa a CLI `tools/kumi-license` (os repositórios `tools` e `libs` clonados ao lado deste, ou `LICENSE_CLI_DIR`):
+
+1. gera, na primeira vez, uma chave descartável em `KUMI_LICENSE_DIR` (padrão `~/.kumi/dev-license/nagare`, fora do repositório);
+2. emite `license.jwt` com o hash do `config/tenants.json` e grava `trusted_keys.json`;
+3. emite de novo sempre que o `config/tenants.json` muda.
+
+Cada repositório tem a sua pasta: a licença do Kura leva o hash do `tenants.json` do Kura. Nunca commite uma chave ou uma licença.
+
+O `config/tenants.json` só vale com os bytes que o `registry.EncodeFile` escreve. Depois de editar à mão, rode `make tenants`; `TestTheCommittedDevTenantsHaveKuraAndBothExtensionsOn` reprova outro formato.
 
 ## Configuração
 
@@ -102,11 +123,11 @@ make run
 | `NAGARE_RETENTION` | `720h` | idade em que eventos e entregas são apagados |
 | `API_DOCS_MODE` | `protected` | Swagger UI em `/nagare/v1/docs`: `protected`, `public` ou `off` |
 | `LICENSE_FILE` | `/etc/kumi/license/license.jwt` | licença montada do Secret |
-| `LICENSE_DEPLOYMENT_ID`, `LICENSE_CHECK_EVERY` | `1h` na releitura | ver o README do `kumi-license` |
+| `LICENSE_CHECK_EVERY` | `1h` | intervalo da releitura da licença |
 | `RATELIMIT_BACKEND` | `memory` | `memory` (por réplica) ou `valkey` (exato, SaaS) |
 | `RATELIMIT_DEFAULT_RPS`, `RATELIMIT_DEFAULT_BURST` | sem limite | taxa de todo tenant até o registro do tenant ter `rate` |
 | `RATELIMIT_VALKEY_*` | | endereço e credenciais do Valkey |
-| `AUDIT_ACCESS_READS` | `off` | quais leituras com sucesso vão para a trilha: `kiroku` (política do tenant lida de `AUDIT_SETTINGS_TOPIC` em `KAFKA_BROKERS`), `off`, `sensitive` ou `all`. Negações (403, 429) vão sempre |
+| `AUDIT_ACCESS_READS` | `off` | quais leituras com sucesso vão para a trilha: `kiroku` (política do tenant lida de `AUDIT_SETTINGS_TOPIC` em `KAFKA_BROKERS`), `off`, `sensitive` ou `all`. Negações (403, 429) vão sempre. De um tenant sem o Kiroku ligado, nada vai, nem negação |
 | `AUDIT_SETTINGS_TOPIC`, `AUDIT_DEFAULT_READS` | `kiroku.settings.v1`, `sensitive` | tópico das configurações do Kiroku e a política do tenant sem registro, com `AUDIT_ACCESS_READS=kiroku` |
 
 ## Trilha de auditoria (ADR 23)
@@ -120,10 +141,23 @@ make run
 
 Os tenants vêm só do registro do Kanri na `kumi-tenancy`: `TENANCY_FEED=kafka` (tópico `kanri.tenant.v1`) ou `TENANCY_FEED=file` (`tenants.json`, dev e BYOC). `TENANCY_FEED` é obrigatório; vazio, o processo não sobe. O registro é montado uma vez por processo, roda com a API ou, num processo só de workers, com os workers, e o `/readyz` espera a carga (`tenant-registry`).
 
-- **API:** o registro admite o tenant de cada requisição: desconhecido, `provisioning`, `suspended` ou `closed` → 401 `KUMI-0013`; sem o produto `nagare` → 403 `KUMI-0003`; `usage_blocked` → 403 `KUMI-0016`.
-- **Produto contratado (ADR 08 seção 8, ADR 25):** o registro também diz quais produtos o tenant contratou. `GET /nagare/v1/event-types` lista só os tipos desses produtos (e os `nagare.*`); um filtro que casa só com tipos de produto não contratado responde 403 `KUMI-0003`; a ingestão descarta o evento de produto não contratado e devolve ao retry o de tenant que o registro ainda não conhece. Quando o tenant deixa de contratar um produto, a assinatura fica como está e só deixa de receber os eventos dele.
-- **Ingestão:** o tenant é o `tid` do envelope, sem consulta ao registro: um evento escrito antes de uma suspensão é processado.
-- **Despacho, limpeza e relay:** um loop por tenant do registro, em qualquer estado, até o tenant sair do registro. Rodam com o role de `NAGARE_JOBS_DATABASE_URL`.
+- **API:** o registro admite o tenant de cada requisição: desconhecido, `provisioning`, `suspended` ou `closed` → 401 `KUMI-0013`; com o Nagare desligado → 403 `KUMI-0018`, em toda rota. Um registro no formato antigo, sem o bloco `extensions`, ainda é lido por `products`: sem `nagare` → 403 `KUMI-0003`; `usage_blocked` → 403 `KUMI-0016`.
+- **Produto contratado (ADR 08 seção 8, ADR 25):** o registro também diz quais produtos o tenant contratou e quais extensões vêm com eles. `GET /nagare/v1/event-types` lista só os tipos dos dois (e os `nagare.*`); um filtro que casa só com tipos de produto não contratado responde 403 `KUMI-0003`; a ingestão descarta o evento de produto não contratado e devolve ao retry o de tenant que o registro ainda não conhece. Quando o tenant deixa de contratar um produto, a assinatura fica como está e só deixa de receber os eventos dele.
+- **Ingestão:** o tenant é o `tid` do envelope, sem o gate da API: um evento escrito antes de uma suspensão é processado. O consumidor só começa depois da primeira carga do registro.
+- **Despacho, limpeza e relay:** um loop por tenant do registro com o Nagare ligado, em qualquer estado, até o tenant sair do registro. Rodam com o role de `NAGARE_JOBS_DATABASE_URL`. Os tenants `byoc` e `platform` não têm loop.
+
+### Ligado e desligado (ADR 41)
+
+A mudança vale 2 minutos depois do pedido, no `effective_at` que o Kanri publica como janela no registro.
+
+| Peça | Com o Nagare desligado |
+|---|---|
+| Ingestão | recusa pelos cabeçalhos, antes de abrir span ou transação, e só avança o offset (`kumi.events.refused`). Um evento é aceito se o Nagare estava ligado no `ce_time` **e** está ligado agora. Na dúvida (tenant desconhecido, registro velho ou no formato antigo), aceita |
+| Webhooks | param no instante da mudança; o envio em curso termina e é registrado |
+| Loops | os rápidos param. Uma passada ao desligar (ou ao subir) e outra a cada hora cuidam do outbox, da retenção, da troca de chave e das entregas pendentes, que terminam como `dead` com o motivo em `last_error`. Com o registro velho, as pendentes esperam |
+| API | 403 `KUMI-0018` |
+
+Assinaturas e segredos ficam. Ao religar, elas voltam a receber os eventos novos; os do período desligado não são recuperados, e as entregas `dead` só saem por `retry`, `replays` ou `recover`.
 
 Todos os tenants ficam nas mesmas tabelas de `<DATABASE_SCHEMA>_nagare`. Quem separa é o RLS: toda tabela com `tenant_id` tem `FORCE ROW LEVEL SECURITY` e a política `tenant_id = NULLIF(current_setting('kumi.tenant_id', true), '')::uuid`, então uma transação sem tenant não vê nem grava nada. Um tenant novo não exige nada no Nagare. Em `KUMI_ENV=local`, `make run` lê o `config/tenants.json` do repositório (`KUMI_CONFIG_DIR`); no ambiente de dev, o arquivo montado em `/etc/kumi/tenancy/tenants.json`.
 
@@ -138,6 +172,8 @@ Todos os tenants ficam nas mesmas tabelas de `<DATABASE_SCHEMA>_nagare`. Quem se
 Os alvos com Docker leem `DOCKER_HOST` do contexto atual do `docker`. No GitHub, o `ci.yml` roda `make build lint test` em todo PR e merge na `develop`, e o `integration.yml` roda `make test-integration` só por `workflow_dispatch`.
 
 `make test-integration` sobe Postgres, Redpanda e Vault com testcontainers e um endpoint de cliente falso com TLS. Os testes conferem que cada evento chega uma vez durante e depois de uma queda do endpoint, que a assinatura verifica, que o circuito limita as tentativas, que retry e replay trazem de volta as entregas mortas e que um worker morto no meio do envio reenvia com o mesmo `webhook-id`. Também conferem que o rewrap move um segredo `vault:v1:` para o envelope `kk1.vault.` sem quebrar a assinatura das entregas.
+
+`internal/platform/bootstrap` roda o consumidor de verdade num broker em memória (`kfake`) e conta as transações: 51 eventos recusados abrem zero, e um atraso, um replay e uma volta aceitam só o que é devido. `tests/integration/extension_test.go` repete com Postgres e Redpanda.
 
 Também conferem o contrato de erros de todas as rotas, a licença vencida (só a criação é recusada) e o rate limit por tenant.
 
@@ -159,3 +195,5 @@ O `go.mod` pede as libs pela versão publicada. Rode com `GOWORK=off`, como o CI
 - [23: Kiroku, a trilha de auditoria do cliente](https://github.com/kumi-blocks/architecture/blob/develop/adr/23-kiroku-trilha-de-auditoria-do-cliente.md)
 - [25: correções do Kiroku, revogação, ator de app e produto contratado](https://github.com/kumi-blocks/architecture/blob/develop/adr/25-correcoes-do-kiroku-revogacao-ator-de-app-produto-contratado.md)
 - [32: escopos, profiles e áreas do console](https://github.com/kumi-blocks/architecture/blob/develop/adr/32-escopos-perfis-e-areas-do-console.md)
+- [39: licença emitida e guardada pelo Kanri](https://github.com/kumi-blocks/architecture/blob/develop/adr/39-licenca-emitida-e-guardada-pelo-kanri.md)
+- [41: Nagare e Kiroku são extensões](https://github.com/kumi-blocks/architecture/blob/develop/adr/41-nagare-e-kiroku-sao-extensoes.md)

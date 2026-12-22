@@ -5,7 +5,8 @@
 - Integration: `make test-integration` (Testcontainers with Postgres, Redpanda and Vault; needs Docker; `-tags integration`).
 - Lint: `make lint` runs gofmt, `go vet`, golangci-lint, `migrate-lint` (Squawk) and `api-lint` (vacuum).
 - Contract: `make openapi` rewrites `api/openapi/nagare.v1.yaml` from the code. Commit the diff.
-- Run locally: `make run` with `KUMI_DEV_HOST`, `NAGARE_VAULT_TOKEN` and `KUMI_LICENSE_DIR` set.
+- Run locally: `make run` with `KUMI_DEV_HOST` and `NAGARE_VAULT_TOKEN` set. It issues the dev license with `make dev-license`, which needs `tools` and `libs` cloned next to this repo.
+- After editing `config/tenants.json`: `make tenants`. The license holds the hash of its exact bytes.
 
 # Conventions
 
@@ -29,9 +30,11 @@
 - The `dispatch`, `cleanup` and `relay` workers need `NAGARE_JOBS_DATABASE_URL`, a role different from `DATABASE_URL`. `migrate` refuses superuser, `BYPASSRLS` or table-owner roles.
 - Nagare never creates Kafka topics. `nagare.audit.v1` comes from the environment provisioning.
 - `TENANCY_FEED` is required. With `KUMI_ENV=local`, `make run` reads `config/tenants.json` through `KUMI_CONFIG_DIR`.
-- The process does not start without a license for `nagare`. Use `make build-dev` locally.
+- The process does not start without a valid license, for any product. With `TENANCY_FEED=file` the license must hold the hash of the tenants file; with `kafka` it must hold none. Use `make build-dev` locally. Never commit a key or a license.
+- Nagare is an extension the tenant turns on and off (ADR 41). The ingest decides in `extensionSwitches.admitEvent`, by the headers and before any transaction. A new per-tenant loop goes in `tenantLoopSet`: `add` runs it hourly while Nagare is off, `active` alone stops it.
+- In doubt (unknown tenant, stale registry) accept the event and do not end deliveries: `Admits`. The loops follow the last known state: `IsExtensionOn`.
 
 # Boundaries
 
 - Nagare delivers events that products publish. It does not own business events, sign people in (Kagi) or keep the audit trail (Kiroku).
-- Tenants and contracted products come only from the Kanri registry through `kumi-tenancy`.
+- Tenants, contracted products and extensions come only from the Kanri registry through `kumi-tenancy`.

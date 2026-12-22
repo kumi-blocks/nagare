@@ -10,5 +10,7 @@ coverage.html
 *.crt
 *.p12
 *.jks
+license.jwt
+trusted_keys.json
 .DS_Store
 *.log
