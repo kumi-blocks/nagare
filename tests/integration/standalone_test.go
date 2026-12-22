@@ -17,6 +17,7 @@ import (
 	keyslocal "github.com/kumi-blocks/libs/kumi-keys/go/keys/localkey"
 	"github.com/kumi-blocks/libs/kumi-license/go/license"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
+	"github.com/kumi-blocks/libs/kumi-testkit/go/kafkatest"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/tenanttest"
 
 	"github.com/kumi-blocks/nagare/internal/platform/bootstrap"
@@ -31,8 +32,7 @@ func TestABYOCInstallWithOneTenantFileDelivers(t *testing.T) {
 		t.Fatal(err)
 	}
 	solo := tenanttest.NewExtensionFixture("nagare", 0)
-	// The other tests read the same topics from the start and retry an event of a tenant their registry does not know.
-	tenants.AddTenantWith(solo.AddTenantWith(tenanttest.NewTenant(), "kura"), "kura")
+	solo.AddTenantWith(tenanttest.NewTenant(), "kura")
 	if err := solo.ChangeRecord(solo.Tenants[0].ID, func(rec *registry.Record) {
 		rec.Extensions["nagare"] = registry.Extension{AlwaysOn: true}
 	}); err != nil {
@@ -77,7 +77,8 @@ func TestABYOCInstallWithOneTenantFileDelivers(t *testing.T) {
 	}
 	cipher := keyport.NewCipher(port.Cipher(), nil)
 
-	n := startNagareWith(t, base, gate, reg, cipher)
+	kafka := startOwnBroker(t)
+	n := startNagareWith(t, kafka, base, gate, reg, cipher)
 	ep := newEndpoint(t)
 	sub := n.subscribe(tenant, ep, "kura.transaction.*", "kura.hold.*")
 	var ciphertext string
@@ -88,11 +89,26 @@ func TestABYOCInstallWithOneTenantFileDelivers(t *testing.T) {
 
 	n.startDispatch(tenant, ep)
 	events := []kuraEvent{newTransactionEvent(), newTransactionEvent(), newHoldEvent("kura.hold.expired.v1", "expired")}
-	publish(t, tenant, events...)
+	publishTo(t, kafka, tenant, events...)
 	waitForAccepted(t, ep, events, 20*time.Second)
 	time.Sleep(500 * time.Millisecond)
 	checkAcceptedOnce(t, ep, events)
 	if bad := ep.listBadSigned(); len(bad) > 0 {
 		t.Errorf("%d requests failed signature verification: %v", len(bad), bad)
 	}
+}
+
+// startOwnBroker gives the install its own Kafka, as a customer's is: on the shared one the ingest would first retry
+// every event of the tenants of the other tests, which are not in its tenants.json.
+func startOwnBroker(t *testing.T) *kafkatest.Broker {
+	t.Helper()
+	kafka, err := kafkatest.Start(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(kafka.Terminate)
+	if err = kafka.CreateTopics(context.Background(), topicPartitions, topics...); err != nil {
+		t.Fatal(err)
+	}
+	return kafka
 }

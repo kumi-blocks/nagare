@@ -32,7 +32,10 @@ func seedTenant(t *testing.T, n *nagare) (tenancy.Tenant, httpapi.SubscriptionWi
 	stop := n.startDispatch(tenant, ep)
 	event := newTransactionEvent()
 	publish(t, tenant, event)
-	waitForAccepted(t, ep, []kuraEvent{event}, 20*time.Second)
+	// Stopping between the answer of the endpoint and the record of the attempt leaves the delivery to its lease.
+	waitFor(t, "the delivery recorded", 20*time.Second, func() bool {
+		return len(n.listDeliveries(tenant, sub.Subscription.ID, "delivered")) == 1
+	})
 	stop()
 	return tenant, sub, event
 }

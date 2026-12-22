@@ -38,6 +38,7 @@ import (
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/authtest"
+	"github.com/kumi-blocks/libs/kumi-testkit/go/kafkatest"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/tenanttest"
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -122,7 +123,7 @@ func (f *licenseFile) expire() {
 
 func startNagare(t *testing.T) *nagare {
 	t.Helper()
-	return startNagareWith(t, baseSchema, buildGate(t, tenants), tenants.Registry, newVaultCipher(t))
+	return startNagareWith(t, broker, baseSchema, buildGate(t, tenants), tenants.Registry, newVaultCipher(t))
 }
 
 // buildGate is the request resolver bootstrap builds over the tenant registry.
@@ -202,13 +203,13 @@ func newLegacyVault() (*vault.TransitCipher, error) {
 
 // startNagareWith runs the API and the ingest consumer on the API's role and the schemas under base, with the given
 // request resolver, tenant registry and secret cipher. The dispatch and cleanup run on the jobs role, as the workers do.
-func startNagareWith(t *testing.T, base string, resolver tenancy.Resolver, reg *registry.Registry, cipher domain.SecretCipher) *nagare {
+func startNagareWith(t *testing.T, kafka *kafkatest.Broker, base string, resolver tenancy.Resolver, reg *registry.Registry, cipher domain.SecretCipher) *nagare {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	logger := slog.New(slog.DiscardHandler)
 	cfg := bootstrap.Config{
-		KafkaBrokers:     broker.Seeds,
+		KafkaBrokers:     kafka.Seeds,
 		KafkaGroupSuffix: "-" + ids.NewV7().String(),
 		RetrySchedule:    []time.Duration{200 * time.Millisecond, 400 * time.Millisecond},
 		CircuitThreshold: circuitThreshold,
@@ -223,7 +224,7 @@ func startNagareWith(t *testing.T, base string, resolver tenancy.Resolver, reg *
 		Retention:        30 * 24 * time.Hour,
 		CleanupInterval:  200 * time.Millisecond,
 	}
-	createConsumerTopics(t, eventsapi.ConsumerName+cfg.KafkaGroupSuffix)
+	createConsumerTopics(t, kafka, eventsapi.ConsumerName+cfg.KafkaGroupSuffix)
 	transactions := &transactionCounter{byTenant: map[string]int{}}
 	n := &nagare{
 		t: t, cfg: cfg, db: openDB(t, appURL, base, transactions), jobs: openDB(t, jobsURL, base, nil), cipher: cipher, registry: reg,
@@ -246,9 +247,9 @@ func startNagareWith(t *testing.T, base string, resolver tenancy.Resolver, reg *
 
 // createConsumerTopics creates the retry and dead letter topics of the ingest consumer group, which the broker does
 // not create on first use.
-func createConsumerTopics(t *testing.T, group string) {
+func createConsumerTopics(t *testing.T, kafka *kafkatest.Broker, group string) {
 	t.Helper()
-	err := broker.CreateTopics(context.Background(), topicPartitions, consumer.BuildRetryTopic(group), consumer.BuildDeadLetterTopic(group))
+	err := kafka.CreateTopics(context.Background(), topicPartitions, consumer.BuildRetryTopic(group), consumer.BuildDeadLetterTopic(group))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +587,12 @@ func newHoldEvent(eventType, reason string) kuraEvent {
 
 func publish(t *testing.T, tenant tenancy.Tenant, events ...kuraEvent) {
 	t.Helper()
-	client, err := kgo.NewClient(kgo.SeedBrokers(broker.Seeds...))
+	publishTo(t, broker, tenant, events...)
+}
+
+func publishTo(t *testing.T, kafka *kafkatest.Broker, tenant tenancy.Tenant, events ...kuraEvent) {
+	t.Helper()
+	client, err := kgo.NewClient(kgo.SeedBrokers(kafka.Seeds...))
 	if err != nil {
 		t.Fatal(err)
 	}
