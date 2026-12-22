@@ -127,7 +127,7 @@ O `config/tenants.json` só vale com os bytes que o `registry.EncodeFile` escrev
 | `LICENSE_FILE` | `/etc/kumi/license/license.jwt` | licença montada do Secret |
 | `LICENSE_CHECK_EVERY` | `1h` | intervalo da releitura da licença |
 | `RATELIMIT_BACKEND` | `memory` | `memory` (por réplica) ou `valkey` (exato, SaaS) |
-| `RATELIMIT_DEFAULT_RPS`, `RATELIMIT_DEFAULT_BURST` | sem limite | taxa de todo tenant até o registro do tenant ter `rate` |
+| `RATELIMIT_DEFAULT_RPS`, `RATELIMIT_DEFAULT_BURST` | sem limite | taxa do tenant cujo contrato não define `rate`; a do contrato vale quando existe |
 | `RATELIMIT_VALKEY_*` | | endereço e credenciais do Valkey |
 | `AUDIT_ACCESS_READS` | `off` | quais leituras com sucesso vão para a trilha: `kiroku` (política do tenant lida de `AUDIT_SETTINGS_TOPIC` em `KAFKA_BROKERS`), `off`, `sensitive` ou `all`. Negações (403, 429) vão sempre. De um tenant sem o Kiroku ligado, nada vai, nem negação |
 | `AUDIT_SETTINGS_TOPIC`, `AUDIT_DEFAULT_READS` | `kiroku.settings.v1`, `sensitive` | tópico das configurações do Kiroku e a política do tenant sem registro, com `AUDIT_ACCESS_READS=kiroku` |
