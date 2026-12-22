@@ -1,6 +1,6 @@
-# platform-nagare
+# Nagare
 
-Binário do Nagare, o hub de streaming da plataforma Kumi. O Nagare é uma extensão, não um produto: vem com qualquer produto contratado, e o cliente a liga e desliga no Kanri (ADR 41). Ele leva ao cliente os eventos dos produtos que o tenant contratou e das extensões deles: consome os tópicos do Kura e do Kiroku, cria uma entrega por assinatura do tenant e chama o endpoint do cliente com assinatura Standard Webhooks, novas tentativas, DLQ e reenvio manual. O cliente também lê os eventos por cursor em `/nagare/v1/events`.
+Binário do Nagare (流れ, fluxo), o hub de streaming da plataforma Kumi. O Nagare é uma extensão, não um produto: vem com qualquer produto contratado, e o cliente a liga e desliga no Kanri (ADR 41). Ele leva ao cliente os eventos dos produtos que o tenant contratou e das extensões deles: consome os tópicos do Kura e do Kiroku, cria uma entrega por assinatura do tenant e chama o endpoint do cliente com assinatura Standard Webhooks, novas tentativas, DLQ e reenvio manual. O cliente também lê os eventos por cursor em `/nagare/v1/events`.
 
 | Deployment | `RUN_MODE` | O que roda |
 |---|---|---|
