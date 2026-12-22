@@ -124,6 +124,9 @@ func checkUserAuditRow(t *testing.T, row auditRow, action, subscriptionID string
 	if row.fact.ActorLabel != testActorName {
 		t.Errorf("%s actor label = %q, want %q", action, row.fact.ActorLabel, testActorName)
 	}
+	if row.fact.ClientIP != requestIP {
+		t.Errorf("%s address of the caller = %q, want %q", action, row.fact.ClientIP, requestIP)
+	}
 	if strings.Contains(string(row.payload), "whsec_") || strings.Contains(string(row.payload), "/hooks") {
 		t.Errorf("%s payload leaks the secret or the endpoint path: %s", action, row.payload)
 	}

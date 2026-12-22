@@ -60,6 +60,8 @@ const (
 	lease            = 3 * time.Second
 	sendTimeout      = 2 * time.Second
 	kuraSource       = "/kura"
+	// requestIP is the address httptest gives to every request.
+	requestIP = "192.0.2.1"
 )
 
 var allScopes = []string{"nagare:subscriptions:read", "nagare:subscriptions:write", "nagare:deliveries:read", "nagare:deliveries:write", "nagare:events:read"}
