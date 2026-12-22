@@ -35,7 +35,8 @@ func TestTheIngestOutlivesAnOutageOfTheDatabase(t *testing.T) {
 	proxy.Restore()
 
 	waitForAccepted(t, ep, during, 60*time.Second)
-	checkAcceptedOnce(t, ep, append(during, before))
+	checkAcceptedOnce(t, ep, during)
+	checkAcceptedOnce(t, ep, []kuraEvent{before})
 }
 
 func TestAnAttemptIsRecordedWhateverTheEndpointAnswers(t *testing.T) {
