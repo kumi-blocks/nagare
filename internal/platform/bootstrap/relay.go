@@ -68,7 +68,7 @@ func (r *tenantRelays) loadRelay(tenant tenancy.Tenant) (*relay.Relay, error) {
 	if existing, ok := r.byTenant[tenant.ID]; ok {
 		return existing, nil
 	}
-	created, err := relay.New(relay.NewPostgresSource(r.db, tenant), r.producer, relay.Config{Source: cloudevent.BuildSource(productName), Logger: r.logger})
+	created, err := relay.New(relay.NewPostgresSource(r.db, tenant), r.producer, relay.Config{Source: cloudevent.BuildSource(moduleName), Logger: r.logger})
 	if err != nil {
 		return nil, err
 	}

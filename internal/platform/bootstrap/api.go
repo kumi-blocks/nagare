@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	productName = "nagare"
-	apiTitle    = "Kumi Webhooks API"
+	moduleName = "nagare"
+	apiTitle   = "Kumi Webhooks API"
 )
 
 type APIRouterConfig struct {
@@ -55,7 +55,7 @@ func NewAPIRouter(cfg APIRouterConfig) (*http.ServeMux, error) {
 // yet, so every tenant gets RATELIMIT_DEFAULT_*; without a default rate nothing is limited (ADR 12).
 func NewRateLimit(cfg ratelimit.Config, logger *slog.Logger) (func(http.Handler) http.Handler, func(), error) {
 	if cfg.Product == "" {
-		cfg.Product = productName
+		cfg.Product = moduleName
 	}
 	limiter, closeLimiter, err := ratelimit.NewLimiterFromConfig(cfg)
 	if err != nil {

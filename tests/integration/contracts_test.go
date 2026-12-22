@@ -11,7 +11,6 @@ import (
 
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
-	"github.com/kumi-blocks/libs/kumi-testkit/go/tenanttest"
 
 	"github.com/kumi-blocks/nagare/internal/webhooks/httpapi"
 )
@@ -19,7 +18,7 @@ import (
 // TestSubscribingNeedsTheProductContracted applies ADR 08 section 8 and ADR 25: a tenant without kura neither sees nor
 // subscribes to kura types, and a kura event of its own is not kept.
 func TestSubscribingNeedsTheProductContracted(t *testing.T) {
-	tenant := tenants.AddTenantWith(tenanttest.NewTenant(), "kiroku")
+	tenant := newTenantWith()
 	control := newTenant()
 	n := startNagare(t)
 
@@ -66,7 +65,7 @@ func TestATenantThatStopsContractingKeepsItsSubscriptionButStopsReceiving(t *tes
 	publish(t, tenant, before)
 	waitForAccepted(t, ep, []kuraEvent{before}, 20*time.Second)
 
-	applyProducts(tenant, 2, "nagare", "kiroku")
+	contractProducts(tenant)
 	during := newTransactionEvent()
 	publish(t, tenant, during)
 	publish(t, control, newTransactionEvent())
@@ -78,7 +77,7 @@ func TestATenantThatStopsContractingKeepsItsSubscriptionButStopsReceiving(t *tes
 		t.Fatalf("subscription after the contract ended = %+v", current)
 	}
 
-	applyProducts(tenant, 3, "nagare", "kiroku", "kura")
+	contractProducts(tenant, "kura")
 	after := newTransactionEvent()
 	publish(t, tenant, after)
 	waitForAccepted(t, ep, []kuraEvent{after}, 20*time.Second)
@@ -87,21 +86,22 @@ func TestATenantThatStopsContractingKeepsItsSubscriptionButStopsReceiving(t *tes
 	}
 }
 
-// applyProducts publishes a new version of the tenant in the registry, as the Kanri does when the contract changes.
-func applyProducts(tenant tenancy.Tenant, version int64, products ...string) {
-	contracted := map[string]tenancy.Entitlement{}
-	for _, product := range products {
-		contracted[product] = tenancy.Entitlement{}
-	}
-	tenants.Registry.Apply(registry.Record{TenantID: tenant.ID, Version: version, Status: tenancy.StatusActive, Products: contracted, UpdatedAt: time.Now().UTC()})
+// contractProducts changes the products of the tenant, as the Kanri does when the contract changes.
+func contractProducts(tenant tenancy.Tenant, products ...string) {
+	changeTenant(tenant, func(rec *registry.Record) {
+		rec.Products = map[string]tenancy.Entitlement{}
+		for _, product := range products {
+			rec.Products[product] = tenancy.Entitlement{}
+		}
+	})
 }
 
-// expectNotKept checks the event of a product out of contract after a later event of the same topic was ingested.
+// expectNotKept checks an event the ingest had to drop after a later event of the same topic was ingested.
 func expectNotKept(t *testing.T, e kuraEvent) {
 	t.Helper()
 	var kept int
 	queryAdmin(t, &kept, "SELECT count(*) FROM "+baseSchema+"_nagare.events WHERE id = $1", e.id)
 	if kept != 0 {
-		t.Fatalf("event %s of a product out of contract was kept", e.id)
+		t.Fatalf("event %s was kept", e.id)
 	}
 }

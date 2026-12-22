@@ -14,6 +14,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 	"github.com/kumi-blocks/libs/kumi-testkit/go"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/kafkatest"
@@ -82,7 +83,7 @@ func setUp(ctx context.Context, teardown *testkit.Teardown) error {
 	if err = postgresServer.Exec(ctx, "CREATE ROLE "+jobsUser+" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '"+jobsPassword+"'"); err != nil {
 		return err
 	}
-	tenants = tenanttest.NewFixture("nagare", 0)
+	tenants = tenanttest.NewExtensionFixture("nagare", 0)
 	db, err := postgresServer.CreateDatabase(ctx, "nagare")
 	if err != nil {
 		return err
@@ -122,10 +123,26 @@ func buildJobsURL(appURL string) (string, error) {
 	return parsed.String(), nil
 }
 
-// newTenant registers a new active tenant with nagare and the products whose events it delivers: every tenant shares
+// newTenant registers a new active tenant with nagare on and the modules whose events it delivers: every tenant shares
 // the product's schema.
 func newTenant() tenancy.Tenant {
-	return tenants.AddTenantWith(tenanttest.NewTenant(), "kura", "kiroku")
+	return newTenantWith("kura")
+}
+
+// newTenantWith registers a tenant with products and both extensions on.
+func newTenantWith(products ...string) tenancy.Tenant {
+	tenant := tenants.AddTenantWith(tenanttest.NewTenant(), products...)
+	changeTenant(tenant, func(rec *registry.Record) {
+		rec.Extensions["kiroku"] = registry.Extension{AlwaysOn: true}
+	})
+	return tenant
+}
+
+// changeTenant publishes a new version of the tenant in the registry, as the Kanri does.
+func changeTenant(tenant tenancy.Tenant, change func(*registry.Record)) {
+	if err := tenants.ChangeRecord(tenant.ID, change); err != nil {
+		panic(err)
+	}
 }
 
 func startVault(ctx context.Context, teardown *testkit.Teardown) (string, error) {

@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kumi-blocks/libs/kumi-core/go/clock"
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
@@ -34,6 +35,7 @@ import (
 	"github.com/kumi-blocks/libs/kumi-openapi/go/apierr"
 	"github.com/kumi-blocks/libs/kumi-store/go/outbox"
 	"github.com/kumi-blocks/libs/kumi-store/go/postgres"
+	"github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/authtest"
 	"github.com/kumi-blocks/libs/kumi-testkit/go/tenanttest"
@@ -62,15 +64,17 @@ const (
 var allScopes = []string{"nagare:subscriptions:read", "nagare:subscriptions:write", "nagare:deliveries:read", "nagare:deliveries:write", "nagare:events:read"}
 
 type nagare struct {
-	t         *testing.T
-	cfg       bootstrap.Config
-	db        *postgres.DB
-	jobs      *postgres.DB
-	cipher    domain.SecretCipher
-	contracts domain.Contracts
-	router    http.Handler
-	license   *licenseFile
-	recorder  *apierr.Recorder
+	t        *testing.T
+	cfg      bootstrap.Config
+	db       *postgres.DB
+	jobs     *postgres.DB
+	cipher   domain.SecretCipher
+	registry *registry.Registry
+	router   http.Handler
+	license  *licenseFile
+	recorder *apierr.Recorder
+	// transactions counts what the API and the ingest open on db.
+	transactions *transactionCounter
 }
 
 // licenseFile is the license the API reads, issued by a test key: a test expires it and the checker reads it again,
@@ -80,11 +84,16 @@ type licenseFile struct {
 	issuer  *licensetest.Issuer
 	cfg     license.Config
 	checker *license.Checker
+	// registrySHA256 ties the license to a tenants file; empty, the license is for the feed of Kanri.
+	registrySHA256 string
 }
 
-func newLicenseFile(t *testing.T) *licenseFile {
+func newLicenseFile(t *testing.T, registrySHA256 string) *licenseFile {
 	t.Helper()
-	f := &licenseFile{t: t, issuer: licensetest.NewIssuer(t), cfg: license.Config{File: t.TempDir() + "/license.jwt", CheckEvery: time.Hour}}
+	f := &licenseFile{
+		t: t, issuer: licensetest.NewIssuer(t), cfg: license.Config{File: t.TempDir() + "/license.jwt", CheckEvery: time.Hour},
+		registrySHA256: registrySHA256,
+	}
 	f.write(time.Now().Add(365 * 24 * time.Hour))
 	checker, err := bootstrap.NewLicenseChecker(f.cfg, f.issuer.BuildVerifier(t), slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -96,8 +105,9 @@ func newLicenseFile(t *testing.T) *licenseFile {
 
 func (f *licenseFile) write(expiresAt time.Time) {
 	f.t.Helper()
-	raw := f.issuer.Issue(f.t, licensetest.BuildLicense([]string{"nagare"}, time.Now().Add(-48*time.Hour), expiresAt))
-	if err := os.WriteFile(f.cfg.File, raw, 0o600); err != nil {
+	claims := licensetest.BuildLicense([]string{"kura"}, time.Now().Add(-48*time.Hour), expiresAt)
+	claims.RegistrySHA256 = f.registrySHA256
+	if err := os.WriteFile(f.cfg.File, f.issuer.Issue(f.t, claims), 0o600); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -112,7 +122,7 @@ func (f *licenseFile) expire() {
 
 func startNagare(t *testing.T) *nagare {
 	t.Helper()
-	return startNagareWith(t, baseSchema, buildGate(t, tenants), tenantcontracts.NewContracts(tenants.Registry), newVaultCipher(t))
+	return startNagareWith(t, baseSchema, buildGate(t, tenants), tenants.Registry, newVaultCipher(t))
 }
 
 // buildGate is the request resolver bootstrap builds over the tenant registry.
@@ -125,10 +135,41 @@ func buildGate(t *testing.T, fixture *tenanttest.Fixture) tenancy.Resolver {
 	return gate
 }
 
+// transactionCounter counts the transactions of each tenant, by the tenant scope kumi-store sets when one starts.
+type transactionCounter struct {
+	mu       sync.Mutex
+	byTenant map[string]int
+}
+
+func (c *transactionCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "set_config('kumi.tenant_id'") && len(data.Args) > 0 {
+		tenantID, _ := data.Args[0].(string)
+		c.mu.Lock()
+		c.byTenant[tenantID]++
+		c.mu.Unlock()
+	}
+	return ctx
+}
+
+func (c *transactionCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *transactionCounter) count(tenant tenancy.Tenant) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.byTenant[tenant.ID.String()]
+}
+
 // openDB opens a pool on databaseURL over the product's schemas under base, as bootstrap does.
-func openDB(t *testing.T, databaseURL, base string) *postgres.DB {
+func openDB(t *testing.T, databaseURL, base string, counter *transactionCounter) *postgres.DB {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), databaseURL)
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counter != nil {
+		cfg.ConnConfig.Tracer = counter
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,8 +201,8 @@ func newLegacyVault() (*vault.TransitCipher, error) {
 }
 
 // startNagareWith runs the API and the ingest consumer on the API's role and the schemas under base, with the given
-// request resolver, contracts and secret cipher. The dispatch and cleanup run on the jobs role, as the workers do.
-func startNagareWith(t *testing.T, base string, resolver tenancy.Resolver, contracts domain.Contracts, cipher domain.SecretCipher) *nagare {
+// request resolver, tenant registry and secret cipher. The dispatch and cleanup run on the jobs role, as the workers do.
+func startNagareWith(t *testing.T, base string, resolver tenancy.Resolver, reg *registry.Registry, cipher domain.SecretCipher) *nagare {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -183,13 +224,14 @@ func startNagareWith(t *testing.T, base string, resolver tenancy.Resolver, contr
 		CleanupInterval:  200 * time.Millisecond,
 	}
 	createConsumerTopics(t, eventsapi.ConsumerName+cfg.KafkaGroupSuffix)
+	transactions := &transactionCounter{byTenant: map[string]int{}}
 	n := &nagare{
-		t: t, cfg: cfg, db: openDB(t, appURL, base), jobs: openDB(t, jobsURL, base), cipher: cipher, contracts: contracts,
-		license: newLicenseFile(t), recorder: apierr.NewRecorder(),
+		t: t, cfg: cfg, db: openDB(t, appURL, base, transactions), jobs: openDB(t, jobsURL, base, nil), cipher: cipher, registry: reg,
+		license: newLicenseFile(t, ""), recorder: apierr.NewRecorder(), transactions: transactions,
 	}
 	n.router = n.recorder.Wrap(n.newRouter(resolver))
 	t.Cleanup(n.checkAnsweredCodes)
-	ingest, err := bootstrap.NewIngestConsumer(n.db, contracts, cfg, logger)
+	ingest, err := bootstrap.NewIngestConsumer(n.db, reg, nil, cfg, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +258,7 @@ func createConsumerTopics(t *testing.T, group string) {
 func (n *nagare) newRouter(resolver tenancy.Resolver) http.Handler {
 	n.t.Helper()
 	logger := slog.New(slog.DiscardHandler)
-	routes, err := bootstrap.NewWebhookRoutes(n.db, n.cipher, newPolicy(n.t), n.license.checker, n.contracts, n.cfg, logger)
+	routes, err := bootstrap.NewWebhookRoutes(n.db, n.cipher, newPolicy(n.t), n.license.checker, tenantcontracts.NewContracts(n.registry), n.cfg, logger)
 	if err != nil {
 		n.t.Fatal(err)
 	}
@@ -255,7 +297,7 @@ func newPolicy(t *testing.T) *egress.Policy {
 func (n *nagare) startDispatch(tenant tenancy.Tenant, ep *endpoint) (stop func()) {
 	n.t.Helper()
 	sender := egress.NewSender(newPolicy(n.t), egress.SenderConfig{Timeout: sendTimeout, TLSConfig: ep.clientTLS()}, clock.System())
-	loop, err := bootstrap.NewDispatchLoop(n.jobs, n.cipher, sender, n.contracts, make(chan struct{}, 32), n.cfg, "kumi-nagare/test", slog.New(slog.DiscardHandler))
+	loop, err := bootstrap.NewDispatchLoop(n.jobs, n.cipher, sender, n.registry, make(chan struct{}, 32), n.cfg, "kumi-nagare/test", slog.New(slog.DiscardHandler))
 	if err != nil {
 		n.t.Fatal(err)
 	}
@@ -529,16 +571,17 @@ type kuraEvent struct {
 	id        ids.UUID
 	eventType string
 	payload   []byte
+	at        time.Time
 }
 
 func newTransactionEvent() kuraEvent {
 	id := ids.NewV7()
-	return kuraEvent{id: id, eventType: "kura.transaction.created.v1", payload: []byte(`{"id":"` + id.String() + `","status":"posted"}`)}
+	return kuraEvent{id: id, eventType: "kura.transaction.created.v1", payload: []byte(`{"id":"` + id.String() + `","status":"posted"}`), at: time.Now()}
 }
 
 func newHoldEvent(eventType, reason string) kuraEvent {
 	id := ids.NewV7()
-	return kuraEvent{id: id, eventType: eventType, payload: []byte(`{"id":"` + id.String() + `","cancel_reason":"` + reason + `"}`)}
+	return kuraEvent{id: id, eventType: eventType, payload: []byte(`{"id":"` + id.String() + `","cancel_reason":"` + reason + `"}`), at: time.Now()}
 }
 
 func publish(t *testing.T, tenant tenancy.Tenant, events ...kuraEvent) {
@@ -556,7 +599,7 @@ func publish(t *testing.T, tenant tenancy.Tenant, events ...kuraEvent) {
 		}
 		record, err := cloudevent.BuildRecord(kuraSource, outbox.Message{
 			ID: e.id, TenantID: tenant.ID, AggregateType: aggregate, AggregateID: e.id.String(), AggregateVersion: 1,
-			EventType: e.eventType, Topic: topic, Payload: e.payload, CreatedAt: time.Now(),
+			EventType: e.eventType, Topic: topic, Payload: e.payload, CreatedAt: e.at,
 		})
 		if err != nil {
 			t.Fatal(err)

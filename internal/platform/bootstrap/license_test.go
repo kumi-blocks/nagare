@@ -23,16 +23,16 @@ func writeLicense(t *testing.T, issuer *licensetest.Issuer, products []string, e
 	return license.Config{File: path, CheckEvery: time.Hour}
 }
 
-func TestTheLicenseIsCheckedForTheNagareProduct(t *testing.T) {
+func TestAnyLicenseWithAProductServesAndAnExpiredOneStarts(t *testing.T) {
 	issuer := licensetest.NewIssuer(t)
 	logger := slog.New(slog.DiscardHandler)
-	if _, err := NewLicenseChecker(writeLicense(t, issuer, []string{"kura"}, time.Now().Add(time.Hour)), issuer.BuildVerifier(t), logger); err == nil {
-		t.Fatal("started with a license for another product")
+	if _, err := NewLicenseChecker(writeLicense(t, issuer, []string{"kura"}, time.Now().Add(time.Hour)), issuer.BuildVerifier(t), logger); err != nil {
+		t.Fatalf("a license for kura alone: %v", err)
 	}
 	if _, err := NewLicenseChecker(license.Config{File: filepath.Join(t.TempDir(), "missing"), CheckEvery: time.Hour}, issuer.BuildVerifier(t), logger); err == nil {
 		t.Fatal("started without a license file")
 	}
-	expired := writeLicense(t, issuer, []string{"nagare"}, time.Now().Add(-time.Hour))
+	expired := writeLicense(t, issuer, []string{"kura"}, time.Now().Add(-time.Hour))
 	checker, err := NewLicenseChecker(expired, issuer.BuildVerifier(t), logger)
 	if err != nil {
 		t.Fatalf("an expired license must still start: %v", err)
@@ -45,11 +45,11 @@ func TestTheLicenseIsCheckedForTheNagareProduct(t *testing.T) {
 func TestTheUpgradeIsRefusedWithAnExpiredLicense(t *testing.T) {
 	issuer := licensetest.NewIssuer(t)
 	logger := slog.New(slog.DiscardHandler)
-	active := writeLicense(t, issuer, []string{"nagare"}, time.Now().Add(24*time.Hour))
+	active := writeLicense(t, issuer, []string{"kura"}, time.Now().Add(24*time.Hour))
 	if err := RequireUpgradeLicense(context.Background(), active, issuer.BuildVerifier(t), logger); err != nil {
 		t.Fatalf("active: %v", err)
 	}
-	expired := writeLicense(t, issuer, []string{"nagare"}, time.Now().Add(-time.Hour))
+	expired := writeLicense(t, issuer, []string{"kura"}, time.Now().Add(-time.Hour))
 	if err := RequireUpgradeLicense(context.Background(), expired, issuer.BuildVerifier(t), logger); !errs.HasCode(err, errs.LicenseExpired) {
 		t.Fatalf("expired: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestTheUpgradeIsRefusedWithAnExpiredLicense(t *testing.T) {
 
 func TestWithoutTrustedKeysTheProductDoesNotStart(t *testing.T) {
 	issuer := licensetest.NewIssuer(t)
-	cfg := writeLicense(t, issuer, []string{"nagare"}, time.Now().Add(time.Hour))
+	cfg := writeLicense(t, issuer, []string{"kura"}, time.Now().Add(time.Hour))
 	if _, err := NewLicenseChecker(cfg, nil, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("trusted a key that is not embedded")
 	}

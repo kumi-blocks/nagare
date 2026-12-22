@@ -8,12 +8,10 @@ import (
 	"github.com/kumi-blocks/libs/kumi-runtime/go/app"
 )
 
-// NewLicenseChecker reads the license at start: missing, forged or for another product, the process does not start.
-// An expired license starts, and only the administrative operations refuse (ADR 04, ADR 12).
+// NewLicenseChecker reads the license at start: missing or forged, the process does not start. Nagare is an extension
+// that comes with every product, so any license with a product serves (ADR 39 section 1). An expired license starts, and
+// only the administrative operations refuse (ADR 04, ADR 12).
 func NewLicenseChecker(cfg license.Config, verifier *license.Verifier, logger *slog.Logger) (*license.Checker, error) {
-	if cfg.Product == "" {
-		cfg.Product = productName
-	}
 	if verifier == nil {
 		trusted, err := license.LoadTrustedKeys()
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"github.com/kumi-blocks/libs/kumi-auth/go/accessaudit"
 	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
 	"github.com/kumi-blocks/libs/kumi-auth/go/rotation"
+	"github.com/kumi-blocks/libs/kumi-core/go/clock"
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys"
 	keyslocal "github.com/kumi-blocks/libs/kumi-keys/go/keys/localkey"
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys/vaulttransit"
@@ -54,7 +55,7 @@ func Run(ctx context.Context, version string) error {
 	if err = addLicenseCheck(a, cfg.License, checker); err != nil {
 		return err
 	}
-	tenants, err := addTenantRegistry(a, cfg)
+	tenants, err := addTenantRegistry(a, cfg, checker)
 	if err != nil {
 		return err
 	}
@@ -129,7 +130,7 @@ func newDB(pool *pgxpool.Pool, cfg Config) *postgres.DB {
 	return postgres.NewDB(pool, postgres.WithSchema(cfg.Schema, schemaSuffix))
 }
 
-func addComponents(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs databases, checker *license.Checker, workers Workers, version string) (func(), error) {
+func addComponents(a *app.App, cfg Config, tenants tenantSource, dbs databases, checker *license.Checker, workers Workers, version string) (func(), error) {
 	closeAPI := func() {}
 	policy, err := egress.NewPolicy(cfg.EgressDenyCIDRs, cfg.EgressAllowCIDRs)
 	if err != nil {
@@ -142,7 +143,7 @@ func addComponents(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs
 		}
 	}
 	if a.RunMode().RunsAPI() {
-		if closeAPI, err = addAPI(a, cfg, tenants, dbs.api, cipher, policy, checker); err != nil {
+		if closeAPI, err = addAPI(a, cfg, tenants.registry, dbs.api, cipher, policy, checker); err != nil {
 			return func() {}, err
 		}
 	}
@@ -222,7 +223,7 @@ func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgr
 	if err != nil {
 		return func() {}, err
 	}
-	recorder, err := addAccessRecorder(a, cfg)
+	recorder, err := addAccessRecorder(a, cfg, tenants)
 	if err != nil {
 		return func() {}, err
 	}
@@ -241,19 +242,19 @@ func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgr
 	return closeLimiter, nil
 }
 
-func addWorkers(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) (func(), error) {
+func addWorkers(a *app.App, cfg Config, tenants tenantSource, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, workers Workers, version string) (func(), error) {
 	closeWorkers := func() {}
 	if workers.Ingest && len(cfg.KafkaBrokers) == 0 {
 		return closeWorkers, errors.New("KAFKA_BROKERS is required to run the ingest worker")
 	}
 	if workers.Ingest {
-		ingest, err := NewIngestConsumer(dbs.api, tenantcontracts.NewContracts(tenants), cfg, a.Logger())
+		ingest, err := NewIngestConsumer(dbs.api, tenants.registry, tenants.waitLoaded, cfg, a.Logger())
 		if err != nil {
 			return closeWorkers, err
 		}
 		a.AddWorker(ingest)
 	}
-	loops, err := buildTenantLoops(a, cfg, dbs, cipher, policy, tenantcontracts.NewContracts(tenants), workers, version)
+	loops, err := buildTenantLoops(a, cfg, dbs, cipher, policy, tenants.registry, workers, version)
 	if err != nil {
 		return closeWorkers, err
 	}
@@ -263,41 +264,49 @@ func addWorkers(a *app.App, cfg Config, tenants *tenantregistry.Registry, dbs da
 			return closeWorkers, err
 		}
 		closeWorkers = producer.Close
-		loops = append(loops, NewRelayLoop(dbs.jobs, producer, a.Logger()))
+		loops.add(NewRelayLoop(dbs.jobs, producer, a.Logger()))
 	}
-	if len(loops) == 0 {
+	if loops.isEmpty() {
 		return closeWorkers, nil
 	}
-	a.AddWorker(newTenantSupervisor(tenants, loops, cfg.TenantScanInterval, a.Logger()))
+	a.AddWorker(newTenantSupervisor(tenantSupervisorConfig{
+		tenants: tenants.registry, waitLoaded: tenants.waitLoaded, isOn: extensionSwitches{registry: tenants.registry, clock: clock.System()}.isNagareOn,
+		loops: loops, scan: cfg.TenantScanInterval, logger: a.Logger(),
+	}))
 	return closeWorkers, nil
 }
 
-func buildTenantLoops(a *app.App, cfg Config, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, contracts domain.Contracts, workers Workers, version string) ([]TenantLoop, error) {
-	var loops []TenantLoop
+func buildTenantLoops(a *app.App, cfg Config, dbs databases, cipher domain.SecretCipher, policy *egress.Policy, reg *tenantregistry.Registry, workers Workers, version string) (tenantLoopSet, error) {
+	var loops tenantLoopSet
 	if workers.Dispatch {
 		if cfg.DispatchConcurrency <= 0 {
-			return nil, errors.New("NAGARE_DISPATCH_CONCURRENCY must be positive")
+			return loops, errors.New("NAGARE_DISPATCH_CONCURRENCY must be positive")
 		}
 		slots := make(chan struct{}, cfg.DispatchConcurrency)
-		loop, err := NewDispatchLoop(dbs.jobs, cipher, NewSender(policy, cfg), contracts, slots, cfg, "kumi-nagare/"+version, a.Logger())
+		loop, err := NewDispatchLoop(dbs.jobs, cipher, NewSender(policy, cfg), reg, slots, cfg, "kumi-nagare/"+version, a.Logger())
 		if err != nil {
-			return nil, err
+			return loops, err
 		}
-		loops = append(loops, loop)
+		loops.active = append(loops.active, loop)
 	}
 	if workers.Cleanup {
 		loop, err := NewCleanupLoop(dbs.jobs, cfg, a.Logger())
 		if err != nil {
-			return nil, err
+			return loops, err
 		}
-		loops = append(loops, loop, NewRewrapLoop(dbs.jobs, cipher, cfg, a.Logger()))
+		idle, err := NewIdleCleanupLoop(dbs.jobs, reg, cfg, a.Logger())
+		if err != nil {
+			return loops, err
+		}
+		loops.active, loops.idle = append(loops.active, loop), append(loops.idle, idle)
+		loops.add(NewRewrapLoop(dbs.jobs, cipher, cfg, a.Logger()))
 	}
 	return loops, nil
 }
 
 // addAccessRecorder records the accesses the read policy keeps as log records for the audit trail (ADR 23). With
 // AUDIT_ACCESS_READS=kiroku the policy is Kiroku's settings topic, whose watcher runs with the API and gates readiness.
-func addAccessRecorder(a *app.App, cfg Config) (*accessaudit.Recorder, error) {
+func addAccessRecorder(a *app.App, cfg Config, reg *tenantregistry.Registry) (*accessaudit.Recorder, error) {
 	source, watcher, err := accessaudit.NewSource(cfg.AccessAudit, cfg.KafkaBrokers, a.Logger())
 	if err != nil {
 		return nil, err
@@ -307,7 +316,12 @@ func addAccessRecorder(a *app.App, cfg Config) (*accessaudit.Recorder, error) {
 		a.AddReadinessCheck(watcher.Name(), watcher.Ready)
 	}
 	a.Logger().Info("recording accesses for the audit trail", "access_reads", string(cfg.AccessAudit.AccessReads))
-	return accessaudit.NewRecorder(accessaudit.RecorderConfig{Product: productName, Source: source, Logger: a.Logger()})
+	return newAccessRecorder(source, extensionSwitches{registry: reg, clock: clock.System()}, a.Logger())
+}
+
+// newAccessRecorder records nothing of a tenant without Kiroku, not even a denial (ADR 41 section 4).
+func newAccessRecorder(source accessaudit.PolicySource, switches extensionSwitches, logger *slog.Logger) (*accessaudit.Recorder, error) {
+	return accessaudit.NewRecorder(accessaudit.RecorderConfig{Product: moduleName, Source: source, Enabled: switches.recordsAccesses, Logger: logger})
 }
 
 func buildVerifier(cfg auth.Config, logger *slog.Logger) (*auth.Verifier, *auth.RemoteKeySet, error) {
