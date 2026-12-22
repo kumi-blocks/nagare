@@ -107,7 +107,9 @@ func TestTenantRegistryAdmitsOnlyActiveTenantsWithNagareOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := auth.NewRoutePolicy(map[string]auth.Permission{"GET /nagare/v1/subscriptions": "nagare:subscriptions:read"})
+	policy, err := auth.NewRoutePolicy(map[string]auth.Scope{"GET /nagare/v1/subscriptions": {
+		Name: "nagare:subscriptions:read", Callers: []auth.Caller{auth.CallerPerson, auth.CallerApp}, Tenant: auth.ReachOwn,
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
