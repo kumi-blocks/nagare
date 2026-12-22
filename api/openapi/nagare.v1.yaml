@@ -4074,23 +4074,43 @@ x-kumi-scopes:
       label:
         en: Subscriptions
         pt: Assinaturas
+      callers:
+        - person
+        - app
+      tenant: own
     - name: nagare:subscriptions:write
       description: Create, change, pause and delete subscriptions and rotate their secrets
       label:
         en: Subscriptions
         pt: Assinaturas
+      callers:
+        - person
+        - app
+      tenant: own
     - name: nagare:deliveries:read
       description: Read the deliveries of a subscription and their attempts
       label:
         en: Deliveries
         pt: Entregas
+      callers:
+        - person
+        - app
+      tenant: own
     - name: nagare:deliveries:write
       description: Retry deliveries, replay the dead ones, recover a period and redeliver an event
       label:
         en: Deliveries
         pt: Entregas
+      callers:
+        - person
+        - app
+      tenant: own
     - name: nagare:events:read
       description: Read the retained events of the tenant
       label:
         en: Stream
         pt: Stream
+      callers:
+        - person
+        - app
+      tenant: own

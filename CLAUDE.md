@@ -4,7 +4,7 @@
 - Unit tests: `make test`. One test: `go test ./internal/webhooks/... -run TestName -count=1`.
 - Integration: `make test-integration` (Testcontainers with Postgres, Redpanda and Vault; needs Docker; `-tags integration`).
 - Lint: `make lint` runs gofmt, `go vet`, golangci-lint, `migrate-lint` (Squawk) and `api-lint` (vacuum).
-- Contract: `make openapi` rewrites `api/openapi/nagare.v1.yaml` from the code. Commit the diff.
+- Contract: `make openapi` rewrites `api/openapi/nagare.v1.yaml` and the access matrix `api/openapi/nagare.v1.access.csv` from the code. Commit the diff.
 - Run locally: `make run` with `KUMI_DEV_HOST` and `NAGARE_VAULT_TOKEN` set. It issues the dev license with `make dev-license`, which needs `tools` and `libs` cloned next to this repo.
 - After editing `config/tenants.json`: `make tenants`. The license holds the hash of its exact bytes.
 
@@ -12,7 +12,7 @@
 
 - The contract is code-first (huma) in `internal/webhooks/httpapi`. Never hand edit `api/openapi/nagare.v1.yaml`. `TestCommittedSpecIsWhatTheCodeServes` fails when it drifts.
 - Errors come from `kumi-core/errs` plus `NAGARE-*` in `internal/errcodes`, declared per route with `kumi-openapi/apierr`. A route that answers an undeclared code fails the integration tests.
-- A new scope goes in `internal/webhooks/httpapi/scopes.go`. `TestScopeBlockDeclaresExactlyTheScopesTheRoutesRequire` rejects a scope without a route and a route without a declared scope.
+- A new scope goes in `internal/webhooks/httpapi/scopes.go`. `TestScopeBlockDeclaresExactlyTheScopesTheRoutesRequire` rejects a scope without a route and a route without a declared scope. Give it its `callers` and `tenant` (ADR 42). `kumi-auth` decides who calls: never compare the tenant, the client or the amr of a token in a handler (`TestOnlyKumiAuthTellsCallersApart`). A change that widens the matrix needs a reason in the commit.
 - Every subscription change writes a `nagare.audit.recorded.v1` fact to the outbox in the same transaction. Never put the signing secret or the full endpoint URL in `details`.
 - The `whsec_` secret is shown only on create and rotate, and is stored encrypted through `kumi-keys`.
 - The endpoint URL passes the egress policy on create, on update and in the `Dialer` of every send (`internal/webhooks/adapters/egress`).

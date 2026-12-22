@@ -32,7 +32,7 @@ build-dev:
 	go build -tags kumi_dev -ldflags "-X main.version=$(VERSION)" -o bin/platform-nagare ./cmd/platform-nagare
 
 openapi:
-	go test ./internal/webhooks/httpapi -run TestCommittedSpecIsWhatTheCodeServes -count=1 -update
+	go test ./internal/webhooks/httpapi -run TestCommitted -count=1 -update
 
 # tenants rewrites config/tenants.json with the bytes registry.EncodeFile gives, after an edit by hand.
 tenants:

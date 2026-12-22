@@ -25,7 +25,7 @@ O contrato sai do código (ADR 10 e ADR 12): as operações são registradas com
 
 | Comando | O que faz |
 |---|---|
-| `make openapi` | regrava o snapshot a partir do código (commite o diff) |
+| `make openapi` | regrava o snapshot e a matriz de acesso a partir do código (commite o diff) |
 | `go run ./cmd/platform-nagare openapi` | imprime o documento que o binário serve |
 | `make api-lint` | `vacuum` sobre o snapshot (também roda no `make lint`) |
 | `make api-breaking` | `oasdiff` contra a última tag `v*` |
@@ -46,7 +46,9 @@ O Swagger UI fica em `/nagare/v1/docs` (`API_DOCS_MODE`: `protected` exige token
 | `POST .../deliveries/{delivery_id}/retry`, `POST .../{subscription_id}/replays`, `POST .../{subscription_id}/recover` e `POST /nagare/v1/events/{event_id}/redeliver` | `nagare:deliveries:write` |
 | `GET /nagare/v1/events` e `GET .../events/{event_id}` | `nagare:events:read` |
 
-O bloco `x-kumi-scopes` na raiz do contrato (ADR 32) declara cada escopo com descrição e rótulo da página do console (`en` e `pt`); nenhum escopo do Nagare tem marca. Ele é a fonte do catálogo do Kagi e sai de `internal/webhooks/httpapi/scopes.go`; `TestScopeBlockDeclaresExactlyTheScopesTheRoutesRequire` reprova escopo usado sem declaração e escopo declarado sem rota.
+Quem pode chamar cada rota está no escopo dela (ADR 42): uma pessoa ou um app do tenant do token, e só sobre ele. A `kumi-auth` recusa os outros com 403 `KUMI-0004` e um token sem `kumi_caller` com 401 `KUMI-0002`. A matriz completa está em `api/openapi/nagare.v1.access.csv`.
+
+O bloco `x-kumi-scopes` na raiz do contrato (ADR 32) declara cada escopo com descrição e rótulo da página do console (`en` e `pt`), quem pode chamar (`callers`) e sobre qual tenant (`tenant`, ADR 42); nenhum escopo do Nagare tem marca. Ele é a fonte do catálogo do Kagi e sai de `internal/webhooks/httpapi/scopes.go`; O processo não sobe com escopo usado sem declaração, escopo declarado sem rota ou declaração que fere as regras do ADR 42; `TestEveryRouteRefusesWhoItsScopeDoesNotTake` manda a toda rota um token de cada tipo de chamador, e `TestOnlyKumiAuthTellsCallersApart` reprova código que decide sozinho quem chama.
 
 A ordem em cada rota é a do ADR 02: token, escopo (do spec), tenant e rate limit (`429 KUMI-0012`, chave `tid:nagare`).
 
