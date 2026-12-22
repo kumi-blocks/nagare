@@ -32,6 +32,8 @@
 - `TENANCY_FEED` is required. With `KUMI_ENV=local`, `make run` reads `config/tenants.json` through `KUMI_CONFIG_DIR`.
 - The process does not start without a valid license, for any product. With `TENANCY_FEED=file` the license must hold the hash of the tenants file; with `kafka` it must hold none. Use `make build-dev` locally. Never commit a key or a license.
 - Nagare is an extension the tenant turns on and off (ADR 41). The ingest decides in `extensionSwitches.admitEvent`, by the headers and before any transaction. A new per-tenant loop goes in `tenantLoopSet`: `add` runs it hourly while Nagare is off, `active` alone stops it.
+- The ingest waits for a database that is down and never sends an event to the dead letter topic for it: `consumer.PatientDeduper` with `inbox.IsPassing` in `newIngestConsumer`. Any other error is tried 5 times.
+- `last_error` can quote the endpoint. Clean it (`cleanMessage` in `adapters/egress`) before it reaches Postgres.
 - In doubt (unknown tenant, stale registry) accept the event and do not end deliveries: `Admits`. The loops follow the last known state: `IsExtensionOn`.
 
 # Boundaries

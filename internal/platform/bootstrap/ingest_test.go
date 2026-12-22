@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kumi-blocks/libs/kumi-core/go/clock"
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 	"github.com/kumi-blocks/libs/kumi-events/go/consumer"
@@ -28,6 +29,7 @@ type transactionLog struct {
 	mu           sync.Mutex
 	transactions map[ids.UUID]int
 	events       []ids.UUID
+	outage       error
 }
 
 func (l *transactionLog) RunInTx(ctx context.Context, fn func(ctx context.Context) error) error {
@@ -37,7 +39,11 @@ func (l *transactionLog) RunInTx(ctx context.Context, fn func(ctx context.Contex
 	}
 	l.mu.Lock()
 	l.transactions[tenant.ID]++
+	outage := l.outage
 	l.mu.Unlock()
+	if outage != nil {
+		return outage
+	}
 	return fn(ctx)
 }
 
@@ -50,6 +56,12 @@ func (l *transactionLog) InsertEvent(_ context.Context, e domain.Event) (bool, e
 
 func (l *transactionLog) ListReceivers(context.Context, time.Time) ([]domain.Subscription, error) {
 	return nil, nil
+}
+
+func (l *transactionLog) setOutage(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.outage = err
 }
 
 func (l *transactionLog) countTransactions(tenantID ids.UUID) int {
@@ -213,5 +225,27 @@ func TestTheIngestReadsNothingBeforeTheRegistryIsLoaded(t *testing.T) {
 	if !run.store.hasEvent(firstID) || run.store.countTransactions(run.tenant.ID) != 0 {
 		t.Errorf("after the load: control stored = %v, %d transactions of the tenant that is off",
 			run.store.hasEvent(firstID), run.store.countTransactions(run.tenant.ID))
+	}
+}
+
+func TestAnEventWaitsForTheDatabaseInsteadOfBecomingADeadLetter(t *testing.T) {
+	const topic = "kura.transaction.v1"
+	run := startIngest(t, turnedOff.Add(-time.Hour), nil)
+	run.passMarker(topic)
+	run.store.setOutage(&pgconn.PgError{Code: "57P03", Message: "the database system is starting up"})
+	event, eventID := buildTransactionRecord(t, run.tenant.ID, turnedOff.Add(-time.Hour))
+	run.publish(event)
+	deadline := time.Now().Add(30 * time.Second)
+	for run.store.countTransactions(run.tenant.ID) <= consumer.DefaultMaxAttempts {
+		if time.Now().After(deadline) {
+			t.Fatalf("the consumer gave up after %d tries", run.store.countTransactions(run.tenant.ID))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	run.store.setOutage(nil)
+	run.passMarker(topic)
+	if !run.store.hasEvent(eventID) {
+		t.Fatal("the event was lost with the outage")
 	}
 }

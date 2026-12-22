@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
@@ -106,11 +108,26 @@ func describeSendError(err error) error {
 	if errors.As(err, &urlErr) {
 		err = urlErr.Err
 	}
-	message := err.Error()
-	if len(message) > maxErrorLength {
-		message = message[:maxErrorLength]
+	return errors.New(cleanMessage(err.Error()))
+}
+
+// cleanMessage makes text that may quote the endpoint's bytes safe to store and show: Postgres refuses invalid UTF-8
+// and NUL, and an attempt it refuses is sent again.
+func cleanMessage(message string) string {
+	message = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return utf8.RuneError
+		}
+		return r
+	}, message)
+	if len(message) <= maxErrorLength {
+		return message
 	}
-	return errors.New(message)
+	end := maxErrorLength
+	for !utf8.RuneStart(message[end]) {
+		end--
+	}
+	return message[:end]
 }
 
 func isTimeout(err error) bool {

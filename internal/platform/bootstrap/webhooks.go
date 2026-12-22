@@ -9,6 +9,7 @@ import (
 	"github.com/kumi-blocks/libs/kumi-core/go/clock"
 	"github.com/kumi-blocks/libs/kumi-core/go/ids"
 	"github.com/kumi-blocks/libs/kumi-events/go/consumer"
+	"github.com/kumi-blocks/libs/kumi-events/go/inbox"
 	pgstore "github.com/kumi-blocks/libs/kumi-store/go/postgres"
 	tenantregistry "github.com/kumi-blocks/libs/kumi-tenancy/go/registry"
 	"github.com/kumi-blocks/libs/kumi-tenancy/go/tenancy"
@@ -141,7 +142,8 @@ func newIngestConsumer(store ingestStore, tenants tenantSource, clk clock.Clock,
 		WaitReady: tenants.waitLoaded,
 		Logger:    logger,
 	}
-	return consumer.New(consumerCfg, passThroughDeduper{}, ingester.HandleEvent)
+	deduper := consumer.NewPatientDeduper(passThroughDeduper{}, inbox.IsPassing, logger)
+	return consumer.New(consumerCfg, deduper, ingester.HandleEvent)
 }
 
 // NewDispatchLoop asks the switch before every batch, so the webhooks stop at the instant the tenant chose and not at the

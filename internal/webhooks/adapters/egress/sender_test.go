@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kumi-blocks/libs/kumi-core/go/clock"
 
@@ -92,6 +93,31 @@ func TestSendKeepsTheURLOutOfTheError(t *testing.T) {
 	}
 	if message := outcome.DescribeError(); strings.Contains(message, "s3cr3t") || strings.Contains(message, "/hook") {
 		t.Errorf("error %q carries the url", message)
+	}
+}
+
+func TestSendDescribesABrokenAnswerInTextThatPostgresStores(t *testing.T) {
+	for name, line := range map[string]string{
+		"invalid bytes and nul":       "caf\xe9 \x00 \xff\xfe",
+		"cut in a two byte character": strings.Repeat("é", 400),
+		"shifted by one byte":         "x" + strings.Repeat("é", 400),
+		"cut in an emoji":             strings.Repeat("🙂", 200),
+		"long and invalid":            strings.Repeat("\xff", 2000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hijacker, _ := w.(http.Hijacker)
+				conn, _, _ := hijacker.Hijack()
+				_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\n" + line + "\r\n\r\n"))
+				_ = conn.Close()
+			}))
+			defer server.Close()
+			outcome := newTestSender(t, server, []string{"127.0.0.1/32"}).Send(context.Background(), domain.WebhookRequest{URL: server.URL})
+			message := outcome.DescribeError()
+			if !strings.Contains(message, "malformed MIME header") || !utf8.ValidString(message) || strings.ContainsRune(message, 0) || len(message) > maxErrorLength {
+				t.Fatalf("%d bytes: %q", len(message), message)
+			}
+		})
 	}
 }
 

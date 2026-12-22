@@ -123,7 +123,13 @@ func (f *licenseFile) expire() {
 
 func startNagare(t *testing.T) *nagare {
 	t.Helper()
-	return startNagareWith(t, broker, baseSchema, buildGate(t, tenants), tenants.Registry, newVaultCipher(t))
+	return startNagareOn(t, appURL)
+}
+
+// startNagareOn reaches the database of the API and of the ingest through databaseURL.
+func startNagareOn(t *testing.T, databaseURL string) *nagare {
+	t.Helper()
+	return startNagareWith(t, broker, databaseURL, baseSchema, buildGate(t, tenants), tenants.Registry, newVaultCipher(t))
 }
 
 // buildGate is the request resolver bootstrap builds over the tenant registry.
@@ -203,7 +209,7 @@ func newLegacyVault() (*vault.TransitCipher, error) {
 
 // startNagareWith runs the API and the ingest consumer on the API's role and the schemas under base, with the given
 // request resolver, tenant registry and secret cipher. The dispatch and cleanup run on the jobs role, as the workers do.
-func startNagareWith(t *testing.T, kafka *kafkatest.Broker, base string, resolver tenancy.Resolver, reg *registry.Registry, cipher domain.SecretCipher) *nagare {
+func startNagareWith(t *testing.T, kafka *kafkatest.Broker, databaseURL, base string, resolver tenancy.Resolver, reg *registry.Registry, cipher domain.SecretCipher) *nagare {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -227,7 +233,7 @@ func startNagareWith(t *testing.T, kafka *kafkatest.Broker, base string, resolve
 	createConsumerTopics(t, kafka, eventsapi.ConsumerName+cfg.KafkaGroupSuffix)
 	transactions := &transactionCounter{byTenant: map[string]int{}}
 	n := &nagare{
-		t: t, cfg: cfg, db: openDB(t, appURL, base, transactions), jobs: openDB(t, jobsURL, base, nil), cipher: cipher, registry: reg,
+		t: t, cfg: cfg, db: openDB(t, databaseURL, base, transactions), jobs: openDB(t, jobsURL, base, nil), cipher: cipher, registry: reg,
 		license: newLicenseFile(t, ""), recorder: apierr.NewRecorder(), transactions: transactions,
 	}
 	n.router = n.recorder.Wrap(n.newRouter(resolver))
@@ -414,6 +420,7 @@ const (
 	modeDrop
 	modeHang
 	modeGone
+	modeGarbage
 )
 
 // endpoint is a client's webhook receiver: it verifies each request as the Standard Webhooks libraries do and
@@ -476,6 +483,12 @@ func (e *endpoint) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case modeGone:
 		w.WriteHeader(http.StatusGone)
+		return
+	case modeGarbage:
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\n" + strings.Repeat("\xff\x00é", 300) + "\r\n\r\n"))
+			_ = conn.Close()
+		}
 		return
 	case modeDrop:
 		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {

@@ -78,7 +78,7 @@ func TestABYOCInstallWithOneTenantFileDelivers(t *testing.T) {
 	cipher := keyport.NewCipher(port.Cipher(), nil)
 
 	kafka := startOwnBroker(t)
-	n := startNagareWith(t, kafka, base, gate, reg, cipher)
+	n := startNagareWith(t, kafka, appURL, base, gate, reg, cipher)
 	ep := newEndpoint(t)
 	sub := n.subscribe(tenant, ep, "kura.transaction.*", "kura.hold.*")
 	var ciphertext string
