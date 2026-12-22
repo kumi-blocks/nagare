@@ -100,7 +100,9 @@ O `config/tenants.json` só vale com os bytes que o `registry.EncodeFile` escrev
 | Variável | Padrão | Para |
 |---|---|---|
 | `NAGARE_WORKERS` | `ingest,dispatch,cleanup,relay` | workers deste processo |
-| `KAFKA_BROKERS` | | obrigatória nos workers `ingest` e `relay`, separada por vírgula |
+| `KAFKA_BROKERS` | | obrigatória na API (tópicos do Kagi) e nos workers `ingest` e `relay`, separada por vírgula |
+| `AUTH_*` | | verificação do token (`kumi-auth/guard`) |
+| `AUTH_REVOCATION_BROKERS`, `AUTH_REVOCATION_TOPIC`, `AUTH_REVOCATION_LOOKBACK` | `KAFKA_BROKERS`, `kagi.access.v1`, `20m` | tópico de revogação do Kagi e janela relida na partida. O tópico precisa existir: o `/readyz` só responde 200 depois de lê-lo |
 | `DATABASE_SCHEMA` | `nagare` | base do schema do produto: as tabelas ficam em `<base>_nagare`, uma vez para todos os tenants (ADR 21). O `migrate` e o processo leem a mesma variável |
 | `DATABASE_APP_ROLE` | | para o `migrate`: role de `DATABASE_URL`, que recebe os `GRANT`. Superuser, `BYPASSRLS` ou herdeiro do dono das tabelas é recusado |
 | `NAGARE_JOBS_DATABASE_URL` | | workers `dispatch`, `cleanup` e `relay`: role próprio dos jobs que passam por todos os tenants, obrigatório para eles e diferente do `DATABASE_URL`. Também sem `BYPASSRLS`: cada transação abre no tenant da vez (ADR 07) |

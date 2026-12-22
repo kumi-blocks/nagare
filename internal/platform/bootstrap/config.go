@@ -7,6 +7,7 @@ import (
 
 	"github.com/kumi-blocks/libs/kumi-auth/go/accessaudit"
 	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
+	"github.com/kumi-blocks/libs/kumi-auth/go/revocation"
 	"github.com/kumi-blocks/libs/kumi-license/go/license"
 	"github.com/kumi-blocks/libs/kumi-ratelimit/go/ratelimit"
 	"github.com/kumi-blocks/libs/kumi-store/go/postgres"
@@ -23,16 +24,16 @@ type Config struct {
 	Workers          []string `env:"NAGARE_WORKERS" envDefault:"ingest,dispatch,cleanup,relay"`
 	Database         postgres.Config
 	// Schema is the base of the product's schema, <base>_nagare; every tenant shares it under row level security (ADR 21).
-	Schema    string `env:"DATABASE_SCHEMA" envDefault:"nagare"`
-	Registry  tenantregistry.Config
-	Auth      auth.Config
-	RateLimit ratelimit.Config
-	License   license.Config
+	Schema     string `env:"DATABASE_SCHEMA" envDefault:"nagare"`
+	Registry   tenantregistry.Config
+	Auth       auth.Config
+	Revocation revocation.Config
+	RateLimit  ratelimit.Config
+	License    license.Config
 	// AccessAudit is where the policy of which reads go to the audit trail comes from; off by default (ADR 23).
 	AccessAudit accessaudit.Config
 	// APIDocsMode is protected (token required, the SaaS default), public or off.
-	APIDocsMode         string   `env:"API_DOCS_MODE" envDefault:"protected"`
-	AuthRotationBrokers []string `env:"AUTH_ROTATION_BROKERS"`
+	APIDocsMode string `env:"API_DOCS_MODE" envDefault:"protected"`
 	// Vault and LocalKey only read the secrets written before the key port (KEYS_*), until the rewrap moves them.
 	Vault          vault.Config
 	LocalKey       localkey.Config

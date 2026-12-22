@@ -3,14 +3,12 @@ package bootstrap
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kumi-blocks/libs/kumi-auth/go/accessaudit"
-	"github.com/kumi-blocks/libs/kumi-auth/go/auth"
-	"github.com/kumi-blocks/libs/kumi-auth/go/rotation"
+	"github.com/kumi-blocks/libs/kumi-auth/go/guard"
 	"github.com/kumi-blocks/libs/kumi-core/go/clock"
 	"github.com/kumi-blocks/libs/kumi-keys/go/keys"
 	keyslocal "github.com/kumi-blocks/libs/kumi-keys/go/keys/localkey"
@@ -32,7 +30,22 @@ import (
 
 const serviceName = "platform-nagare"
 
-func Run(ctx context.Context, version string) error {
+type runOptions struct {
+	licenseVerifier *license.Verifier
+}
+
+type RunOption func(*runOptions)
+
+// WithLicenseVerifier trusts the keys of verifier instead of the embedded ones; tests sign their own licenses.
+func WithLicenseVerifier(verifier *license.Verifier) RunOption {
+	return func(o *runOptions) { o.licenseVerifier = verifier }
+}
+
+func Run(ctx context.Context, version string, opts ...RunOption) error {
+	var options runOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
 	a, err := app.New(ctx, app.Options{ServiceName: serviceName, Version: version})
 	if err != nil {
 		return err
@@ -48,7 +61,7 @@ func Run(ctx context.Context, version string) error {
 	if err != nil {
 		return err
 	}
-	checker, err := NewLicenseChecker(cfg.License, nil, a.Logger())
+	checker, err := NewLicenseChecker(cfg.License, options.licenseVerifier, a.Logger())
 	if err != nil {
 		return err
 	}
@@ -203,7 +216,7 @@ func buildLegacyReaders(cfg Config) (map[string]keyport.LegacyReader, error) {
 	return legacy, nil
 }
 
-func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgres.DB, cipher domain.SecretCipher, guard domain.URLGuard, checker *license.Checker) (func(), error) {
+func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgres.DB, cipher domain.SecretCipher, urlGuard domain.URLGuard, checker *license.Checker) (func(), error) {
 	docsMode, err := httpkit.ParseDocsMode(cfg.APIDocsMode)
 	if err != nil {
 		return func() {}, err
@@ -212,14 +225,13 @@ func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgr
 	if err != nil {
 		return func() {}, err
 	}
-	verifier, keys, err := buildVerifier(cfg.Auth, a.Logger())
+	access, err := guard.New(guard.Config{Auth: cfg.Auth, Revocation: cfg.Revocation, Brokers: cfg.KafkaBrokers}, a.Logger())
 	if err != nil {
 		return func() {}, err
 	}
-	if err = addKeyRotationWatcher(a, cfg.AuthRotationBrokers, keys); err != nil {
-		return func() {}, err
-	}
-	routes, err := NewWebhookRoutes(db, cipher, guard, checker, tenantcontracts.NewContracts(tenants), cfg, a.Logger())
+	a.AddAPI(access)
+	a.AddReadinessCheck(access.Name(), access.Ready)
+	routes, err := NewWebhookRoutes(db, cipher, urlGuard, checker, tenantcontracts.NewContracts(tenants), cfg, a.Logger())
 	if err != nil {
 		return func() {}, err
 	}
@@ -232,7 +244,7 @@ func addAPI(a *app.App, cfg Config, tenants *tenantregistry.Registry, db *postgr
 		return func() {}, err
 	}
 	router, err := NewAPIRouter(APIRouterConfig{
-		Routes: routes, Verifier: verifier, Resolver: gate, RateLimit: rateLimit, AccessRecorder: recorder, DocsMode: docsMode, Logger: a.Logger(),
+		Routes: routes, Verifier: access.Verifier(), Resolver: gate, RateLimit: rateLimit, AccessRecorder: recorder, DocsMode: docsMode, Logger: a.Logger(),
 	})
 	if err != nil {
 		closeLimiter()
@@ -322,30 +334,4 @@ func addAccessRecorder(a *app.App, cfg Config, reg *tenantregistry.Registry) (*a
 // newAccessRecorder records nothing of a tenant without Kiroku, not even a denial (ADR 41 section 4).
 func newAccessRecorder(source accessaudit.PolicySource, switches extensionSwitches, logger *slog.Logger) (*accessaudit.Recorder, error) {
 	return accessaudit.NewRecorder(accessaudit.RecorderConfig{Product: moduleName, Source: source, Enabled: switches.recordsAccesses, Logger: logger})
-}
-
-func buildVerifier(cfg auth.Config, logger *slog.Logger) (*auth.Verifier, *auth.RemoteKeySet, error) {
-	if err := cfg.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("token validation: %w", err)
-	}
-	keys := auth.NewRemoteKeySet(cfg.JWKSURL, auth.WithRefresh(cfg.JWKSRefreshEvery, cfg.JWKSMinRefreshWait))
-	verifier, err := auth.NewVerifier(keys, cfg.Issuer, cfg.Audience, cfg.Leeway)
-	if err != nil {
-		return nil, nil, fmt.Errorf("token validation: %w", err)
-	}
-	logger.Info("validating tokens against jwks", "jwks_url", cfg.JWKSURL, "issuer", cfg.Issuer, "audience", cfg.Audience)
-	return verifier, keys, nil
-}
-
-// addKeyRotationWatcher refreshes the JWKS as soon as Kagi announces a rotation; without it, a new kid is fetched on first sight.
-func addKeyRotationWatcher(a *app.App, brokers []string, keys rotation.Refresher) error {
-	if len(brokers) == 0 {
-		return nil
-	}
-	watcher, err := rotation.NewWatcher(rotation.WatcherConfig{Brokers: brokers, Logger: a.Logger()}, keys)
-	if err != nil {
-		return fmt.Errorf("key rotation watcher: %w", err)
-	}
-	a.AddAPI(watcher)
-	return nil
 }
