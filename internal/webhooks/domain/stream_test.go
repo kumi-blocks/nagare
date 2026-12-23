@@ -45,7 +45,7 @@ func TestCatalogHasTheNagareTypesWithoutATopic(t *testing.T) {
 	if !catalog.Contains(SubscriptionDisabledType) {
 		t.Fatal("the catalog misses nagare.subscription.disabled.v1")
 	}
-	if want := []string{"kiroku.checkpoint.v1", "kiroku.entry.v1", "kura.hold.v1", "kura.transaction.v1"}; !slices.Equal(catalog.ListTopics(), want) {
+	if want := []string{"kiroku.checkpoint.v1", "kiroku.entry.v1", "kura.hold.v1", "kura.transaction.v1", "mamori.decision.v1", "mamori.policy.v1", "mamori.review.v1"}; !slices.Equal(catalog.ListTopics(), want) {
 		t.Fatalf("topics = %v, want %v", catalog.ListTopics(), want)
 	}
 	if err := catalog.CheckFilters(Filters{"nagare.*"}); err != nil {

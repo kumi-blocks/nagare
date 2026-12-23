@@ -25,6 +25,24 @@ types:
   - type: kiroku.checkpoint.signed.v1
     topic: kiroku.checkpoint.v1
     description: A signed daily checkpoint of the tenant's audit trail. `data` is the checkpoint.
+  - type: mamori.decision.denied.v1
+    topic: mamori.decision.v1
+    description: A transaction was denied by the policy of its context. `data` is the decision, without what was asked.
+  - type: mamori.decision.review_opened.v1
+    topic: mamori.decision.v1
+    description: A transaction waits for a person. `data` is the decision, without what was asked.
+  - type: mamori.review.approved.v1
+    topic: mamori.review.v1
+    description: A person approved a transaction in review and its limits are reserved until `expires_at`. `data` is the review, with the `decision_id` and the `attempt` to confirm or release.
+  - type: mamori.review.refused.v1
+    topic: mamori.review.v1
+    description: A person refused a transaction in review. `data` is the review.
+  - type: mamori.review.expired.v1
+    topic: mamori.review.v1
+    description: Nobody answered a review in time, so the transaction does not go on. `data` is the review.
+  - type: mamori.policy.published.v1
+    topic: mamori.policy.v1
+    description: A version of a policy was published. `data` names the policy and the version.
   - type: nagare.subscription.disabled.v1
     origin: nagare
     description: Nagare disabled a subscription after a 410 Gone or 5 days of failures. `data` is the subscription, with `disabled_reason`.
