@@ -174,7 +174,7 @@ Todos os tenants ficam nas mesmas tabelas de `<DATABASE_SCHEMA>_nagare`. Quem se
 | `make test-integration` | `tests/integration` com Testcontainers. Precisa do Docker |
 | `make lint` | `gofmt`, `go vet`, `golangci-lint`, Squawk nas migrações (`migrate-lint`) e o lint do contrato (`api-lint`) |
 
-Os alvos com Docker leem `DOCKER_HOST` do contexto atual do `docker`. No GitHub, o `ci.yml` roda `make build lint test` em todo PR e merge na `develop`, e o `integration.yml` roda `make test-integration` só por `workflow_dispatch`.
+Os alvos com Docker leem `DOCKER_HOST` do contexto atual do `docker`. No GitHub, o `ci.yml` roda `make build lint test` em todo PR e merge na `develop`, e o `integration.yml` roda `make test-integration` em todo PR e por `workflow_dispatch`.
 
 `make test-integration` sobe Postgres, Redpanda e Vault com testcontainers e um endpoint de cliente falso com TLS. Os testes conferem que cada evento chega uma vez durante e depois de uma queda do endpoint, que a assinatura verifica, que o circuito limita as tentativas, que retry e replay trazem de volta as entregas mortas e que um worker morto no meio do envio reenvia com o mesmo `webhook-id`. Também conferem que o rewrap move um segredo `vault:v1:` para o envelope `kk1.vault.` sem quebrar a assinatura das entregas.
 
