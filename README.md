@@ -176,7 +176,7 @@ Todos os tenants ficam nas mesmas tabelas de `<DATABASE_SCHEMA>_nagare`. Quem se
 
 Os alvos com Docker leem `DOCKER_HOST` do contexto atual do `docker`. No GitHub, o `ci.yml` roda `make build lint test` em todo PR e merge na `develop`, e o `integration.yml` roda `make test-integration` só por `workflow_dispatch`.
 
-Antes de todo push na `develop`, rode `make pre-push` com o Docker de pé, já com o `git pull --rebase` feito. Ele roda o mesmo que o CI e mais as suítes que precisam de Docker (`make test-integration`). Essas o CI não roda, para poupar os minutos do Actions: o `integration.yml` só sobe à mão (`workflow_dispatch`).
+Antes de todo push na `develop` que mude mais que Markdown, rode `make pre-push` com o Docker de pé, já com o `git pull --rebase` feito. Se a `develop` andar durante a rodada, faça o rebase e repita só quando os commits novos mexerem no código que a sua mudança usa ou altera. Ele roda o mesmo que o CI e mais as suítes que precisam de Docker (`make test-integration`). Essas o CI não roda, para poupar os minutos do Actions: o `integration.yml` só sobe à mão (`workflow_dispatch`).
 
 `make test-integration` sobe Postgres, Redpanda e Vault com testcontainers e um endpoint de cliente falso com TLS. Os testes conferem que cada evento chega uma vez durante e depois de uma queda do endpoint, que a assinatura verifica, que o circuito limita as tentativas, que retry e replay trazem de volta as entregas mortas e que um worker morto no meio do envio reenvia com o mesmo `webhook-id`. Também conferem que o rewrap move um segredo `vault:v1:` para o envelope `kk1.vault.` sem quebrar a assinatura das entregas.
 
