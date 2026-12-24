@@ -274,7 +274,7 @@ func toOptionalTimestamp(t *time.Time) *time.Time {
 }
 
 func toInt32(value int) int32 {
-	return int32(min(value, 1<<31-1))
+	return int32(min(value, 1<<31-1)) //nolint:gosec // min keeps it in range
 }
 
 func toOptionalInt32(value int) *int32 {
